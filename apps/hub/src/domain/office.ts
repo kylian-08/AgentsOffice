@@ -22,6 +22,8 @@ import { basename, join } from "node:path";
 import type { OfficeBus } from "./bus.js";
 import { LogBook } from "./logbook.js";
 import type { OfficeStore } from "./store.js";
+import { CommanderService } from "./commander.js";
+import { TeamService } from "./team.js";
 import { TerminalLog } from "./terminal.js";
 import { sha1, shortId, truncate, uuid } from "../util.js";
 
@@ -41,6 +43,32 @@ export type ManagedDispatcher = (
   },
 ) => void;
 
+/** 终端驱动器：往办公室内置终端里的交互式 CLI 注入指令（见 ptydriver.ts） */
+export interface PtyDispatcher {
+  dispatch(
+    agent: AgentCard,
+    message: {
+      fromName: string;
+      text: string;
+      taskId?: string | null;
+      channel?: string;
+      images?: string[];
+      /** 注入成功后据此把这条投递标为已读 */
+      messageId?: string;
+    },
+  ): void;
+  /** 排队未注入的指令数 */
+  pending(agentId: string): number;
+  /** 打断当前回合（发 Esc），无活动终端返回 false */
+  interrupt(agentId: string): boolean;
+}
+
+export type RouteMode = "managed" | "inbox" | "supervisor" | "pty";
+
+/** 同一对（发送者→接收者）10 分钟内最多自动唤醒次数，超出视为疑似循环，改进收件箱 */
+const WAKE_WINDOW_MS = 10 * 60_000;
+const WAKE_LIMIT = 30;
+
 export const USER_AGENT_NAME = "老板";
 
 const MANAGED_KINDS = new Set([
@@ -50,6 +78,8 @@ const MANAGED_KINDS = new Set([
   "kimi-managed",
   "qoder-managed",
   "kilo-managed",
+  "deepseek-managed",
+  "dsh-managed",
 ]);
 
 /**
@@ -58,12 +88,25 @@ const MANAGED_KINDS = new Set([
  */
 export class OfficeService {
   private managedDispatcher: ManagedDispatcher | null = null;
+  private ptyDispatcher: PtyDispatcher | null = null;
+  /** 托管调度器里已排队/执行中的回合数（agentId → n），wait_agents 判空闲用 */
+  private inflight = new Map<string, number>();
+  /** 自动唤醒流水（"from>to" → 时间戳），防 Agent 互相唤醒死循环 */
+  private wakeLog = new Map<string, number[]>();
+  /** 上级回合进行中压住的下级汇报（parentId → childId → 消息） */
+  private heldReports = new Map<string, Map<string, { fromName: string; text: string; taskId: string | null }>>();
+  readonly team: TeamService;
+  readonly commanders: CommanderService;
   /** 正在运行的托管执行的终止函数（agentId → kill） */
   private runKills = new Map<string, () => void>();
   readonly terminals: TerminalLog;
   readonly logs: LogBook;
   /** 上传目录（服务器启动时注入），用于把附图 URL 解析成本地绝对路径 */
   uploadsDir: string | null = null;
+  /** 编队下级 worktree 的存放目录（服务器启动时注入）；为空则不隔离 */
+  worktreeRoot: string | null = null;
+  /** 模型网关（服务器启动时注入）：DeepSeek 驱动的 Claude 工位经它转发并记账 */
+  gateway: { baseUrl: string; token: string } | null = null;
 
   constructor(
     readonly store: OfficeStore,
@@ -92,6 +135,8 @@ export class OfficeService {
     store.ensureDefaultDepartment();
     store.assignRolesToUnassignedAgents();
     store.syncAllAgentsToRoleDepartments();
+    this.team = new TeamService(this);
+    this.commanders = new CommanderService(this);
   }
 
   /** 附图 URL（/files/xxx）→ 本地绝对路径；只认 uploads 目录下真实存在的文件 */
@@ -109,6 +154,97 @@ export class OfficeService {
 
   setManagedDispatcher(dispatcher: ManagedDispatcher): void {
     this.managedDispatcher = dispatcher;
+  }
+
+  setPtyDispatcher(dispatcher: PtyDispatcher): void {
+    this.ptyDispatcher = dispatcher;
+  }
+
+  get pty(): PtyDispatcher | null {
+    return this.ptyDispatcher;
+  }
+
+  /** 托管调度器在入队 / 收尾时调用，维护在途回合数 */
+  trackInflight(agentId: string, delta: 1 | -1): void {
+    const next = Math.max(0, (this.inflight.get(agentId) ?? 0) + delta);
+    if (next === 0) {
+      this.inflight.delete(agentId);
+      this.releaseHeldReports(agentId);
+    } else this.inflight.set(agentId, next);
+  }
+
+  /**
+   * 下级汇报：上级是托管工位且回合进行中（多半正卡在 wait_agents）时先压住、只进收件箱；
+   * 回合结束时若没被 wait_agents 消化，再补一次唤醒——否则汇报会在已拿到结果后再空跑一轮。
+   */
+  sendReport(parent: AgentCard, child: AgentCard, msg: { fromName: string; text: string; taskId: string | null }): void {
+    const hold = MANAGED_KINDS.has(parent.kind) && (this.inflight.get(parent.id) ?? 0) > 0;
+    this.sendMessage({ ...msg, wake: !hold });
+    if (!hold) return;
+    const held = this.heldReports.get(parent.id) ?? new Map();
+    held.set(child.id, msg);
+    this.heldReports.set(parent.id, held);
+  }
+
+  /** wait_agents 已向上级返回该下级的最新汇报 → 压住的那条不必再唤醒 */
+  consumeReport(childId: string): void {
+    const parentId = this.store.getAgentById(childId)?.parentId;
+    if (parentId) this.heldReports.get(parentId)?.delete(childId);
+  }
+
+  private releaseHeldReports(parentId: string): void {
+    const held = this.heldReports.get(parentId);
+    this.heldReports.delete(parentId);
+    const parent = this.store.getAgentById(parentId);
+    if (!held || !parent || parent.status === "archived" || !this.managedDispatcher) return;
+    if ((parent.driveMode ?? "auto") !== "auto") return;
+    for (const [childId, msg] of held) {
+      const child = this.store.getAgentById(childId);
+      if (child && this.passWakeGuard(child, parent)) this.managedDispatcher(parent, msg);
+    }
+  }
+
+  /** 成员是否空闲：没在跑、没有排队回合、没有待注入指令 */
+  isIdle(agentId: string): boolean {
+    const agent = this.store.getAgentById(agentId);
+    if (!agent) return true;
+    if (agent.status === "busy") return false;
+    if ((this.inflight.get(agentId) ?? 0) > 0) return false;
+    if ((this.ptyDispatcher?.pending(agentId) ?? 0) > 0) return false;
+    return true;
+  }
+
+  /**
+   * 该发送者的消息能否自动唤醒目标（控制层规则）：
+   * - 目标驱动模式不是 auto（人工/暂停）→ 不唤醒；
+   * - 顶层平级成员（无上级）保持原行为：任何人 @ 都唤醒；
+   * - 编队成员只听老板与上级链，平级同事的消息只进收件箱（信息，不是命令）。
+   */
+  private mayWake(sender: AgentCard, target: AgentCard): boolean {
+    if ((target.driveMode ?? "auto") !== "auto") return false;
+    if (!target.parentId) return true;
+    if (sender.kind === "user") return true;
+    return this.store.ancestors(target.id).some((a) => a.id === sender.id);
+  }
+
+  /** 防循环闸门：通过则记一笔；超限返回 false 并记事件 */
+  private passWakeGuard(sender: AgentCard, target: AgentCard): boolean {
+    if (sender.kind === "user") return true;
+    const key = `${sender.id}>${target.id}`;
+    const cutoff = Date.now() - WAKE_WINDOW_MS;
+    const recent = (this.wakeLog.get(key) ?? []).filter((t) => t >= cutoff);
+    if (recent.length >= WAKE_LIMIT) {
+      this.wakeLog.set(key, recent);
+      this.event({
+        type: "loop-guard",
+        agentId: target.id,
+        text: `「${sender.name}」10 分钟内已唤醒「${target.name}」${WAKE_LIMIT} 次，疑似循环，本条改进收件箱`,
+      });
+      return false;
+    }
+    recent.push(Date.now());
+    this.wakeLog.set(key, recent);
+    return true;
   }
 
   private emit(type: string, payload?: unknown): void {
@@ -142,9 +278,11 @@ export class OfficeService {
     images?: string[];
     /** 任务交接 ID（内部使用） */
     handoffId?: string;
+    /** false = 只投递收件箱，不唤醒（内部使用） */
+    wake?: boolean;
   }): {
     messageId: string;
-    routed: Array<{ name: string; mode: "managed" | "inbox" | "supervisor" }>;
+    routed: Array<{ name: string; mode: RouteMode }>;
     unmatched: boolean;
   } {
     const sender =
@@ -192,7 +330,7 @@ export class OfficeService {
       text: truncate(input.text.replaceAll(/\s+/g, " "), 300),
     });
 
-    const routed: Array<{ name: string; mode: "managed" | "inbox" | "supervisor" }> = [];
+    const routed: Array<{ name: string; mode: RouteMode }> = [];
     for (const agent of targetAgents.values()) {
       if (agent.kind === "supervisor") {
         // @主管 → 立即转为一次自动分派
@@ -206,7 +344,12 @@ export class OfficeService {
         });
         continue;
       }
-      if (MANAGED_KINDS.has(agent.kind) && this.managedDispatcher) {
+      const canWake = input.wake !== false && this.mayWake(sender, agent);
+      if (canWake && MANAGED_KINDS.has(agent.kind) && this.managedDispatcher) {
+        if (!this.passWakeGuard(sender, agent)) {
+          routed.push({ name: agent.name, mode: "inbox" });
+          continue;
+        }
         routed.push({ name: agent.name, mode: "managed" });
         this.managedDispatcher(agent, {
           fromName: sender.name,
@@ -215,6 +358,20 @@ export class OfficeService {
           channel,
           images: input.images,
           handoffId: input.handoffId,
+        });
+      } else if (canWake && agent.drive === "pty" && this.ptyDispatcher) {
+        if (!this.passWakeGuard(sender, agent)) {
+          routed.push({ name: agent.name, mode: "inbox" });
+          continue;
+        }
+        routed.push({ name: agent.name, mode: "pty" });
+        this.ptyDispatcher.dispatch(agent, {
+          fromName: sender.name,
+          text: input.text,
+          taskId: input.taskId ?? null,
+          channel,
+          images: input.images,
+          messageId,
         });
       } else {
         routed.push({ name: agent.name, mode: "inbox" });
@@ -284,6 +441,7 @@ export class OfficeService {
         agentId: agent.id,
         text: `发布简报：${truncate(input.brief.title, 60)}`,
       });
+      this.team.reportToParent(agent, input.brief, input.kind);
       return { ok: true, duplicated: false };
     }
     return { ok: true, duplicated: true };
@@ -1190,7 +1348,9 @@ export class OfficeService {
     let swept = 0;
     for (const agent of this.store.listAgents()) {
       if (!OfficeService.SESSION_KINDS.has(agent.kind)) continue;
-      if (agent.status === "offline") continue;
+      // 只把在席（online/busy）的闲置会话标记离席；已归档的不能打回 offline，
+      // 否则下一轮 archiveStaleAgents 会再次归档并写 archive 事件，每分钟循环刷爆 events 表
+      if (agent.status !== "online" && agent.status !== "busy") continue;
       if ((agent.lastSeenAt ?? 0) >= cutoff) continue;
       this.store.setAgentStatusQuiet(agent.id, "offline");
       this.emit("agent", { agentId: agent.id });
@@ -1576,6 +1736,9 @@ export class OfficeService {
         title: (a.meta as { title?: string }).title ?? null,
         department: a.groupNames?.[0] ?? null,
         groups: a.groupNames ?? [],
+        superior: a.parentId ? (this.store.getAgentById(a.parentId)?.name ?? null) : null,
+        driveMode: a.driveMode ?? "auto",
+        drive: a.drive ?? "inbox",
       })),
       claimableTasks,
       openTasks,

@@ -8,6 +8,8 @@ import { createServer } from "./http/server.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  // 中枢拉起的子进程（托管回合、内置终端里的 CLI 及其 hooks / MCP 代理）都回报给本中枢
+  process.env.AGENT_OFFICE_URL = `http://127.0.0.1:${config.port}`;
   const store = new OfficeStore(join(config.dataDir, "office.db"));
   const bus = new OfficeBus();
   const office = new OfficeService(store, bus);

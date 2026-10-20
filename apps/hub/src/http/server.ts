@@ -6,9 +6,9 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { IntegrationClient } from "@agent-office/protocol";
+import { COMMANDER_RUNTIMES, type CommanderRuntime, type GatewayStats, type IntegrationClient } from "@agent-office/protocol";
 import { truncate, uuid } from "../util.js";
-import type { OfficeConfig } from "../config.js";
+import { DEEPSEEK_DEFAULTS, type OfficeConfig } from "../config.js";
 import { generateAvatar } from "../domain/avatar.js";
 import type { OfficeService } from "../domain/office.js";
 import {
@@ -20,7 +20,9 @@ import {
   handleQoderHook,
   handleZcodeHook,
 } from "../integrations/ingest.js";
+import { createGatewayInfo, registerGateway } from "../domain/gateway.js";
 import { createMcpServer } from "../mcp/tools.js";
+import { PtyDriver } from "../domain/ptydriver.js";
 import { ShellTerminalManager } from "../domain/shellterm.js";
 import { repairIntegration } from "../setup/install.js";
 import { readOfficeHealth } from "../setup/status.js";
@@ -39,10 +41,18 @@ export async function createServer(
   const uploadsDir = join(config.dataDir, "uploads");
   mkdirSync(uploadsDir, { recursive: true });
   office.uploadsDir = uploadsDir;
+  office.worktreeRoot = join(config.dataDir, "worktrees");
+
+  // ---------- 模型网关：DeepSeek 驱动的 Claude 工位经此转发并按工位记账 ----------
+  const deepseek = () => config.deepseek ?? DEEPSEEK_DEFAULTS;
+  const gatewayInfo = createGatewayInfo(config.port);
+  office.gateway = gatewayInfo;
+  registerGateway(app, { store: office.store, deepseek, info: gatewayInfo });
+  const mcpDeps = { deepseek, resultsDir: join(config.dataDir, "results") };
 
   // ---------- MCP（无状态 Streamable HTTP） ----------
   app.post("/mcp", async (request, reply) => {
-    const server = createMcpServer(office);
+    const server = createMcpServer(office, mcpDeps);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -170,7 +180,14 @@ export async function createServer(
 
   // ---------- 应用内 Windows 终端（ConPTY 伪终端 + WebSocket 双向流） ----------
   const shellTerms = new ShellTerminalManager();
-  app.addHook("onClose", async () => shellTerms.shutdown());
+  // 终端驱动（方案一）：编进自动队列的内置终端会话，空闲时由中枢注入上级/老板的指令
+  const ptyDriver = new PtyDriver(office, shellTerms);
+  office.setPtyDispatcher(ptyDriver);
+  ptyDriver.start();
+  app.addHook("onClose", async () => {
+    ptyDriver.stop();
+    shellTerms.shutdown();
+  });
 
   app.get("/api/shellterms", async () => ({ terminals: shellTerms.list() }));
 
@@ -198,6 +215,7 @@ export async function createServer(
         cwd: result.info.cwd,
         title: body.title,
       });
+      ptyDriver.attach(agent.id, result.info.id);
       shellTerms.watchExit(result.info.id, () => {
         office.store.setAgentStatus(agent.id, "offline");
         office.setActivity(agent.id, null);
@@ -470,7 +488,7 @@ export async function createServer(
   app.post("/api/agents/managed", async (request, reply) => {
     const body = (request.body ?? {}) as {
       name?: string;
-      kind?: "codex" | "cursor" | "claude" | "kimi" | "qoder" | "kilo";
+      kind?: "codex" | "cursor" | "claude" | "kimi" | "qoder" | "kilo" | "deepseek" | "deepseek-code" | "dsh";
       workspace?: string;
       sandbox?: "read-only" | "workspace-write";
       model?: string;
@@ -486,12 +504,15 @@ export async function createServer(
       kimi: "kimi-managed",
       qoder: "qoder-managed",
       kilo: "kilo-managed",
+      deepseek: "deepseek-managed",
+      "deepseek-code": "claude-managed",
+      dsh: "dsh-managed",
     } as const;
     const kind = body.kind ? kindMap[body.kind] : undefined;
     if (!kind) {
       return reply
         .code(400)
-        .send({ error: "kind 必须是 codex、cursor、claude、kimi、qoder 或 kilo" });
+        .send({ error: "kind 必须是 codex、cursor、claude、kimi、qoder、kilo、deepseek、deepseek-code 或 dsh" });
     }
     if (office.store.getAgentByName(body.name.trim())) {
       return reply.code(409).send({ error: "该工号已存在" });
@@ -503,6 +524,7 @@ export async function createServer(
       meta: {
         ...(kind !== "cursor-managed" ? { sandbox: body.sandbox ?? "read-only" } : {}),
         ...(body.model?.trim() ? { model: body.model.trim() } : {}),
+        ...(body.kind === "deepseek-code" ? { provider: "deepseek" } : {}),
       },
       status: "online",
     });
@@ -589,9 +611,106 @@ export async function createServer(
     const { id } = request.params as { id: string };
     const agent = office.store.getAgentById(id);
     if (!agent) return reply.code(404).send({ error: "成员不存在" });
-    const stopped = office.stopRun(id);
+    const stopped = office.stopRun(id) || Boolean(office.pty?.interrupt(id));
     if (!stopped) return reply.code(409).send({ error: "该成员当前没有可终止的执行" });
     return { ok: true };
+  });
+
+  // ---------- 控制层：编队（拖动挂上级）与驱动模式 ----------
+  app.get("/api/gateway/stats", async (): Promise<GatewayStats> => {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const ds = deepseek();
+    return {
+      today: office.store.llmTotals(startOfDay.getTime()),
+      total: office.store.llmTotals(0),
+      byAgent: office.store.llmByAgent(20),
+      recent: office.store.listLlmCalls(50),
+      configured: Boolean(ds.apiKey),
+      model: ds.model,
+    };
+  });
+
+  // ---------- 指挥台：创建指挥官 / 换模型接管历史会话 ----------
+  const isCommanderRuntime = (v: unknown): v is CommanderRuntime =>
+    typeof v === "string" && (COMMANDER_RUNTIMES as readonly string[]).includes(v);
+
+  app.get("/api/commanders", async () => ({ commanders: office.commanders.list() }));
+
+  app.post("/api/commanders", async (request, reply) => {
+    const body = (request.body ?? {}) as {
+      runtime?: string;
+      name?: string;
+      workspace?: string;
+      model?: string;
+      writable?: boolean;
+    };
+    if (!isCommanderRuntime(body.runtime)) {
+      return reply.code(400).send({ error: `runtime 必须是 ${COMMANDER_RUNTIMES.join("、")}` });
+    }
+    if (body.workspace?.trim() && !existsSync(body.workspace.trim())) {
+      return reply.code(400).send({ error: `工作目录不存在：${body.workspace.trim()}` });
+    }
+    const result = office.commanders.create({ ...body, runtime: body.runtime });
+    if (!result.ok) return reply.code(400).send({ error: result.error });
+    return { ok: true, agent: result.agent };
+  });
+
+  app.post("/api/agents/:id/takeover", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { runtime?: string; model?: string };
+    if (!isCommanderRuntime(body.runtime)) {
+      return reply.code(400).send({ error: `runtime 必须是 ${COMMANDER_RUNTIMES.join("、")}` });
+    }
+    const result = office.commanders.takeover(id, { runtime: body.runtime, model: body.model });
+    if (!result.ok) return reply.code(400).send({ error: result.error });
+    return result;
+  });
+
+  // 编队隔离：老板在网页上审 / 合并下级 worktree 的改动
+  app.get("/api/agents/:id/changes", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const agent = office.store.getAgentById(id);
+    if (!agent) return reply.code(404).send({ error: "成员不存在" });
+    const result = await office.team.changes(office.bossName(), agent.name, 200_000);
+    if (!result.ok) return reply.code(400).send({ error: result.error });
+    return result;
+  });
+
+  app.post("/api/agents/:id/merge", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { mode?: string };
+    const agent = office.store.getAgentById(id);
+    if (!agent) return reply.code(404).send({ error: "成员不存在" });
+    const result = await office.team.merge(office.bossName(), agent.name, body.mode === "threeway" ? "threeway" : "apply");
+    if (!result.ok) return reply.code(400).send({ error: result.error });
+    return result;
+  });
+
+  app.get("/api/team", async () => {
+    const result = office.team.status(office.bossName(), 4);
+    return result.ok ? { team: result.team } : { team: [] };
+  });
+
+  app.post("/api/agents/:id/parent", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { parentId?: string | null };
+    const result = office.team.setParent(id, body.parentId ?? null);
+    if (!result.ok) return reply.code(400).send({ error: result.error });
+    return { ok: true, agent: result.agent };
+  });
+
+  app.post("/api/agents/:id/mode", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { mode?: string };
+    if (body.mode !== "auto" && body.mode !== "human" && body.mode !== "paused") {
+      return reply.code(400).send({ error: "mode 必须是 auto、human 或 paused" });
+    }
+    const agent = office.store.getAgentById(id);
+    if (!agent) return reply.code(404).send({ error: "成员不存在" });
+    const result = office.team.setDriveMode(office.bossName(), agent.name, body.mode);
+    if (!result.ok) return reply.code(400).send({ error: result.error });
+    return { ok: true, agent: result.agent };
   });
 
   app.post("/api/agents/:id/avatar", async (request, reply) => {

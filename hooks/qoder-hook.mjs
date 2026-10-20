@@ -2,7 +2,8 @@
 // Hub 不在线时 fail-open，输出 {} 不阻塞 Qoder。
 import { readFileSync } from "node:fs";
 
-const base = process.argv[2] || process.env.AGENT_OFFICE_URL || "http://127.0.0.1:4517";
+// 中枢拉起的进程带 AGENT_OFFICE_URL，优先于安装时写死在命令行里的地址（隔离实例不串到正式办公室）
+const base = process.env.AGENT_OFFICE_URL || process.argv[2] || "http://127.0.0.1:4517";
 
 let payload = {};
 try {

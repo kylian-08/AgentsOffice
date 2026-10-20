@@ -1,6 +1,9 @@
 // 应用内 Windows 终端：ConPTY 伪终端会话管理（@lydell/node-pty 预编译，免构建）
 import { homedir } from "node:os";
+import xtermHeadless from "@xterm/headless";
 import { uuid } from "../util.js";
+
+const { Terminal: HeadlessTerminal } = xtermHeadless;
 
 export interface ShellTermInfo {
   id: string;
@@ -31,6 +34,11 @@ interface Session {
   buffer: string;
   listeners: Set<(chunk: string) => void>;
   exitListeners: Set<(code: number) => void>;
+  /** 无头终端模拟器：中枢"看屏幕"判断 CLI 忙闲（终端驱动用） */
+  screen: InstanceType<typeof HeadlessTerminal>;
+  /** 最近一次收到输出 / 人敲键盘的时间 */
+  lastOutputAt: number;
+  lastHumanInputAt: number;
 }
 
 const MAX_BUFFER = 200_000; // 每个会话保留约 200KB 回放
@@ -97,6 +105,10 @@ export class ShellTerminalManager {
       NO_PROXY: noProxy,
       no_proxy: noProxy,
     };
+    // hub 若是从 Claude Code 里启动的，会继承子会话标记，终端里的 Claude 会被当成子会话（不存 transcript，Stop 兜底简报失效）
+    for (const key of ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"]) {
+      delete env[key];
+    }
     let pty: PtyLike;
     try {
       pty = nodePty.spawn(shell, args, {
@@ -125,8 +137,19 @@ export class ShellTerminalManager {
       alive: true,
       exitCode: null,
     };
-    const session: Session = { info, pty, buffer: "", listeners: new Set(), exitListeners: new Set() };
+    const session: Session = {
+      info,
+      pty,
+      buffer: "",
+      listeners: new Set(),
+      exitListeners: new Set(),
+      screen: new HeadlessTerminal({ cols, rows, scrollback: 500, allowProposedApi: true }),
+      lastOutputAt: Date.now(),
+      lastHumanInputAt: 0,
+    };
     pty.onData((chunk) => {
+      session.lastOutputAt = Date.now();
+      session.screen.write(chunk);
       session.buffer = (session.buffer + chunk).slice(-MAX_BUFFER);
       for (const cb of session.listeners) cb(chunk);
     });
@@ -149,11 +172,50 @@ export class ShellTerminalManager {
     return this.sessions.get(id);
   }
 
+  /** 人在网页终端里敲的键（记录"人在场"，终端驱动据此让路） */
   write(id: string, data: string): boolean {
+    const s = this.sessions.get(id);
+    if (!s?.info.alive) return false;
+    s.lastHumanInputAt = Date.now();
+    s.pty.write(data);
+    return true;
+  }
+
+  /** 中枢代为输入（终端驱动注入指令），不算人在场 */
+  inject(id: string, data: string): boolean {
     const s = this.sessions.get(id);
     if (!s?.info.alive) return false;
     s.pty.write(data);
     return true;
+  }
+
+  /** 当前屏幕可见区的文本行（去掉行尾空白） */
+  screenLines(id: string): string[] {
+    const s = this.sessions.get(id);
+    if (!s) return [];
+    const buf = s.screen.buffer.active;
+    const lines: string[] = [];
+    for (let i = 0; i < s.screen.rows; i++) {
+      lines.push(buf.getLine(buf.viewportY + i)?.translateToString(true) ?? "");
+    }
+    return lines;
+  }
+
+  /** 屏幕快照前先等模拟器把已收到的数据解析完（write 是异步批处理） */
+  flushScreen(id: string): Promise<void> {
+    const s = this.sessions.get(id);
+    if (!s) return Promise.resolve();
+    return new Promise((resolve) => s.screen.write("", () => resolve()));
+  }
+
+  activity(id: string): { alive: boolean; lastOutputAt: number; lastHumanInputAt: number } | null {
+    const s = this.sessions.get(id);
+    if (!s) return null;
+    return {
+      alive: s.info.alive,
+      lastOutputAt: s.lastOutputAt,
+      lastHumanInputAt: s.lastHumanInputAt,
+    };
   }
 
   resize(id: string, cols: number, rows: number): boolean {
@@ -162,6 +224,7 @@ export class ShellTerminalManager {
     if (cols < 2 || rows < 2 || cols > 500 || rows > 300) return false;
     try {
       s.pty.resize(Math.floor(cols), Math.floor(rows));
+      s.screen.resize(Math.floor(cols), Math.floor(rows));
       s.info.cols = Math.floor(cols);
       s.info.rows = Math.floor(rows);
       return true;
@@ -181,6 +244,7 @@ export class ShellTerminalManager {
         /* 已退出 */
       }
     }
+    s.screen.dispose();
     this.sessions.delete(id);
     return true;
   }

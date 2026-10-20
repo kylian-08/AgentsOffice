@@ -3987,3 +3987,436 @@ button.sys-dot:hover {
   max-height: 108px;
   overflow-y: auto;
 }
+
+/* ---------- 编队（控制层） ---------- */
+.team-wrap,
+.gateway-wrap {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.team-wrap .panel,
+.gateway-wrap .panel {
+  flex: none;
+  overflow: visible;
+}
+
+.team-attention {
+  border-color: rgba(199, 64, 45, 0.4);
+}
+
+.team-attention-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.team-root-drop {
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--faint);
+  margin-bottom: 12px;
+  text-align: center;
+}
+
+.team-root-drop.drop,
+.team-card.drop {
+  border-color: var(--indigo);
+  background: var(--indigo-soft);
+}
+
+.team-tree {
+  list-style: none;
+  margin: 0;
+  padding-left: 22px;
+  border-left: 1px solid var(--line-soft);
+}
+
+.team-tree-root {
+  padding-left: 0;
+  border-left: none;
+}
+
+.team-node {
+  margin: 8px 0;
+}
+
+.team-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  cursor: grab;
+  min-width: 0;
+}
+
+.team-card.attention {
+  border-left: 3px solid var(--accent);
+}
+
+.team-card-head,
+.team-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.team-card-meta {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.team-name {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.team-kind {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.team-cap {
+  border-radius: 999px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.team-cap.cap-managed,
+.team-cap.cap-pty {
+  color: var(--ok);
+  border-color: rgba(46, 143, 91, 0.45);
+}
+
+.team-pending {
+  color: var(--accent);
+}
+
+.team-modes {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.team-modes button {
+  background: none;
+  border: none;
+  padding: 1px 9px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.team-modes button + button {
+  border-left: 1px solid var(--line);
+}
+
+.team-modes button.on {
+  background: var(--indigo-soft);
+  color: var(--indigo);
+  font-weight: 600;
+}
+
+.team-activity {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 模型网关 ---------- */
+.gateway-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.gateway-total {
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.gateway-total span,
+.gateway-total small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gateway-total strong {
+  font-size: 22px;
+}
+
+.gateway-recent {
+  overflow-x: auto !important;
+}
+
+.gateway-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.gateway-table th,
+.gateway-table td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+}
+
+.gateway-table th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.gateway-table tr.err td {
+  color: var(--accent);
+}
+
+/* ---------- 指挥台（首页） ---------- */
+.desk {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  height: 100%;
+  min-height: 0;
+}
+.desk-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: hidden;
+}
+.desk-side {
+  min-height: 0;
+}
+.desk-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.desk-head select {
+  font-size: 14px;
+  font-weight: 600;
+}
+.desk-runtime {
+  font-size: 12px;
+  color: var(--muted);
+}
+.desk-head-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+.desk-takeover {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--card);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+}
+.desk-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.desk-picker input {
+  min-width: 220px;
+}
+.desk-chat {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 2px;
+}
+.desk-welcome {
+  margin: auto 0;
+  text-align: center;
+}
+.desk-bubble {
+  max-width: 82%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.desk-bubble.boss {
+  align-self: flex-end;
+  background: var(--indigo);
+  color: #fff;
+}
+.desk-bubble.agent {
+  align-self: flex-start;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.desk-bubble.error {
+  align-self: flex-start;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  background: none;
+}
+.desk-tool {
+  align-self: flex-start;
+  font-size: 11.5px;
+  color: var(--faint);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.desk-tool.live {
+  color: var(--indigo);
+}
+.desk-composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.desk-composer textarea {
+  flex: 1;
+  resize: vertical;
+  font: inherit;
+  font-size: 13.5px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--ink);
+}
+.desk-composer-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.desk-empty {
+  display: flex;
+  justify-content: center;
+}
+.desk-setup {
+  width: min(640px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.desk-setup h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.desk-setup > input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.desk-sub {
+  margin-top: 10px !important;
+}
+.desk-check {
+  font-size: 12.5px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+@media (max-width: 900px) {
+  .desk {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+  .desk-main {
+    min-height: 70vh;
+  }
+  .desk-picker input {
+    min-width: 0;
+    flex: 1;
+  }
+  .desk-bubble {
+    max-width: 92%;
+  }
+}
+
+/* ---------- 编队隔离：分支 / 验收 / 改动 ---------- */
+.team-branch {
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--indigo);
+  cursor: pointer;
+}
+.team-branch.merged {
+  color: var(--muted);
+}
+.team-verify {
+  font-size: 11px;
+  color: var(--muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-verify.ok {
+  color: var(--ok);
+}
+.team-verify.bad {
+  color: var(--accent);
+}
+.team-changes {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.team-changes-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.team-diff {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.team-diff .add {
+  color: var(--ok);
+}
+.team-diff .del {
+  color: var(--accent);
+}
+.team-diff .hunk {
+  color: var(--indigo);
+}

@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AgentsOffice · 最终迭代计划（2026-08 融合版）</title>
+<style>
+  :root {
+    --bg: #edf0f3;
+    --panel: #ffffff;
+    --ink: #1b2530;
+    --muted: #64748b;
+    --line: #dde3e9;
+    --accent: #c7402d;
+    --indigo: #2f5d8c;
+    --ok: #2e8f5b;
+    --warn: #c98a1b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    line-height: 1.7;
+    font-size: 15px;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 40px 24px 80px; }
+  header { border-bottom: 3px solid var(--accent); padding-bottom: 20px; margin-bottom: 32px; }
+  header h1 { margin: 0 0 8px; font-size: 26px; }
+  header .meta { color: var(--muted); font-size: 13px; line-height: 1.9; }
+  h2 {
+    font-size: 20px; margin: 40px 0 12px; padding-left: 10px;
+    border-left: 4px solid var(--accent);
+  }
+  h3 { font-size: 16px; margin: 24px 0 8px; color: var(--indigo); }
+  h4 { font-size: 14px; margin: 16px 0 6px; color: var(--ink); }
+  section.card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 20px 24px; margin: 16px 0;
+    box-shadow: 0 1px 2px rgba(27,37,48,.05), 0 2px 8px rgba(27,37,48,.05);
+  }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f4f7f9; font-weight: 600; white-space: nowrap; }
+  code {
+    background: #f0f3f6; border: 1px solid var(--line); border-radius: 4px;
+    padding: 1px 5px; font-size: 13px; font-family: Consolas, "Courier New", monospace;
+  }
+  .tag {
+    display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px;
+    padding: 1px 10px; margin-right: 6px; vertical-align: middle;
+  }
+  .p0 { background: rgba(199,64,45,.12); color: var(--accent); }
+  .p1 { background: rgba(201,138,27,.14); color: var(--warn); }
+  .p2 { background: rgba(47,93,140,.12); color: var(--indigo); }
+  .done-note { color: var(--ok); }
+  .merge-note { background: rgba(47,93,140,.08); border-left: 4px solid var(--indigo); padding: 10px 16px; border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 14px; }
+  .fix-note { background: rgba(199,64,45,.06); border-left: 4px solid var(--accent); padding: 10px 16px; border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 14px; }
+  ul, ol { padding-left: 22px; }
+  li { margin: 4px 0; }
+  .goal {
+    background: rgba(46,143,91,.07); border-left: 4px solid var(--ok);
+    padding: 10px 16px; border-radius: 0 8px 8px 0; margin: 12px 0;
+  }
+  .risk {
+    background: rgba(199,64,45,.06); border-left: 4px solid var(--accent);
+    padding: 10px 16px; border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 14px;
+  }
+  .ref { color: var(--muted); font-size: 13px; }
+  footer { margin-top: 48px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>AgentsOffice · 最终迭代计划（2026-08 融合版）</h1>
+  <div class="meta">
+    编写日期：2026-08-13<br>
+    融合自：<code>docs/iteration-plan-2026-08.html</code>（基线 commit 2faa00d：部门-职位模型 / 任务中心 / 文档收录已上线）＋ Knowe-agent-groupchat 对照分析（含事实核查）<br>
+    相对原计划的变化：<strong>+3 处事实修正、+2 项 Knowe 融合（任务自动拆解 / runner 进程寿命）、+2 处设计协调定义、迭代编号重排</strong>
+  </div>
+</header>
+
+<section class="card">
+  <h2 style="margin-top:0">总体判断</h2>
+  <p>与 Knowe 深度对比后的结论（沿用原计划）：<strong>后端机制层不需要照搬其 harness（约 4300 行），MCP 工具链路本身就是我们的机制边界</strong>——留痕（SQLite 全量落库）、投递保证（message 表持久队列 + 重启重派）、任务信封（get_context + buildManagedPrompt）都已存在。真正的差距在两处：</p>
+  <ol>
+    <li><strong>机制闭环</strong>：任务完成靠 agent 自觉宣布，没有状态机校验、没有验收环、没有人工审批闸门，AI 自产知识未经审核直接进共享知识库。</li>
+    <li><strong>UI 范式</strong>：Knowe 是「以聊天流为中心的 IM」；我们是「控制台仪表盘」，信息是用来看的，不是在里面干活的。</li>
+  </ol>
+  <p><strong>本轮对照新增的判断</strong>：Knowe 还有两项能力值得吸收——<strong>Coordinator 自动拆解任务</strong>（一句话派活 → 拆子任务 → 派发 → 汇总）与 <strong>ProjectRuntime 的资源寿命管理</strong>（进程池/浏览器池 + 空闲回收 + atexit 兜底）。前者补我们「只派发不拆解」的空缺，后者补托管 runner「异常遗留子进程」的稳定性缺口。详见迭代五、六。</p>
+</section>
+
+<h2>前置修正 <span class="tag p0">P0</span>先修三处与现状不符的事实</h2>
+<section class="card">
+  <div class="goal">目标：计划内描述与当前代码不一致的三处，先在动手前校准，避免按错误前提开发。</div>
+  <ol>
+    <li><strong>kb_docs 的 origin/source_type 已存在</strong>（原计划迭代二写「新增 origin 证据链」）——<code>store.ts</code> 建表即含 <code>origin</code>、<code>source_type</code> 列，<code>office.kbWrite</code> 已接收并落库。迭代二实际只需在 MCP 工具层自动补填调用上下文（taskId / messageId），<strong>无需 schema 改动</strong>，工作量减半。</li>
+    <li><strong>archived 自动复活逻辑不存在，需新增</strong>（原计划迭代三写「复用现有注册路径」）——<code>upsertAgentBySession</code> 只按 external_key 查 session，查不到即直接 <code>registerAgent</code>，没有「查同名 → 复活」分支；现有重名处理是「同名异类加后缀」。复活需在 store 层新增：注册时若 name 命中 archived 员工则恢复其状态与档案。</li>
+    <li><strong>闲置清扫只覆盖 3 家</strong>（原计划迭代三写「复用现有闲置清扫链路」）——<code>office.ts</code> 的 <code>sweepIdleSessions</code> 硬编码 <code>{cursor-ide, codex-cli, claude-cli}</code>。现已有 10 家客户端，需扩展覆盖 zcode/opencode/kimi/qoder/kilo/trae 的手工会话 kind，否则新客户端永不归档。</li>
+  </ol>
+  <div class="merge-note">这三处修正与原计划迭代二、三直接耦合，应作为迭代一的同一批提交先落（无 schema 变更，仅逻辑修正），保证后续迭代建立在准确的地基上。</div>
+</section>
+
+<h2>迭代一 <span class="tag p0">P0</span>任务状态机硬化 + 验收环</h2>
+<section class="card">
+  <div class="goal">目标：任务从「自由更新状态」变成「机制上不可能跳过验收」，吸收 Knowe harness 完成状态机 + 项目经理核对机制的核心价值。</div>
+  <h3>改动内容</h3>
+  <ul>
+    <li>任务状态增加 <code>review</code>（待验收）：合法迁移表 <code>open → claimed → doing → review → done/blocked</code>，打回 <code>review → doing</code>；非法迁移在 <code>store.ts</code> 层直接拒绝，MCP 调用方收到明确错误。</li>
+    <li>执行者最多推进到 <code>review</code>；<code>done</code> 只能由验收方（主管 agent 或用户在任务中心点「验收通过」）确认。</li>
+    <li>每次状态迁移强制写时间线事件（谁、从什么状态、到什么状态、附言），复用已上线的任务时间线。</li>
+    <li>任务增加「验收标准」字段（创建时可填）；<code>buildManagedPrompt</code> 引导验收方对照标准核查实际产出（读文件 / 跑命令），而不是轻信简报——对应 Knowe「项目经理读文件核对」。</li>
+    <li>任务中心 UI：待验收列、验收通过 / 打回按钮、打回意见输入。</li>
+  </ul>
+  <h3>设计协调（本轮新增）</h3>
+  <ul>
+    <li><strong>与交接状态机衔接</strong>：任务状态机（open→claimed→doing→review→done）与 handoff 交接状态机（queued→dispatched→running→accepted/failed）并行。约定：交接落定（accepted）后，任务推进到 <code>review</code>（交还给验收方核对），<strong>不</strong>直接置 done——接任者完成的是阶段产出，验收仍由主管/用户执行。</li>
+    <li><strong>与迭代四审批闸门的关系</strong>：审批（动作级，如可写工作区启动）与验收（任务级）是两个独立闸门，判定顺序为「先过审批、后进验收」；审批失败不得推进任务状态。</li>
+  </ul>
+  <p class="ref">涉及：protocol（TaskStatus / 迁移表 / 提示词）、store.ts（迁移校验）、migrations.ts（version 11：acceptance 字段）、mcp/tools.ts（update_task 错误返回）、App.tsx（TasksBoard 验收操作）。体量：小-中。</p>
+</section>
+
+<h2>迭代二 <span class="tag p1">P1</span>知识策展：待审 → 生效 → 退役（修订）</h2>
+<section class="card">
+  <div class="goal">目标：AI 自产知识不再未经审核就污染共享知识库；每条知识可追溯出处。对应 Knowe「记忆 = 过程，知识 = 沉淀」。</div>
+  <div class="fix-note">修订：原计划「证据链 origin 新增字段」已存在（见前置修正 ①），本迭代不再动 schema 加列。</div>
+  <h3>改动内容</h3>
+  <ul>
+    <li><code>kb_docs</code> 增加 <code>status</code> 列（migration 12）：<code>pending / active / retired</code>。<code>sourceType = ai</code> 的写入默认进 <code>pending</code>，人工导入（manual/paste/url/file）默认 <code>active</code>。</li>
+    <li><code>kb_search</code> / <code>kb_read</code> / <code>get_context</code> 只消费 <code>active</code> 文档。</li>
+    <li>知识库页增加「待审」队列：批准 / 驳回；生效中的可退役（可恢复）、可删除（不可逆，二次确认）。</li>
+    <li><strong>证据链（修订）</strong>：<code>mcp/tools.ts</code> 的 <code>kb_write</code> 调用自动携带当前任务 / 消息上下文写入 <code>origin</code>；知识卡可跳回任务时间线查出处。</li>
+  </ul>
+  <p class="ref">涉及：migrations.ts（仅 status 列）、store.ts、office.ts（kbWrite 分流）、tools.ts、server.ts（审批端点）、App.tsx（KbBoard）。体量：小。</p>
+</section>
+
+<h2>迭代三 <span class="tag p1">P1</span>员工生命周期：僵尸员工清理与离职档案（修订）</h2>
+<section class="card">
+  <div class="goal">目标：花名册回归真实。当前上百名员工全部离线且不会再激活（钩子为每个 CLI 会话注册新员工，只增不减）；清理僵尸号的同时，其留在部门里的消息、简报、任务记录必须完整保留。</div>
+  <div class="fix-note">修订：本迭代依赖前置修正 ②③（复活逻辑新增 + 闲置清扫扩 6 家），不能按原计划直接「复用现有链路」。</div>
+  <h3>改动内容</h3>
+  <ul>
+    <li><code>AgentStatus</code> 增加 <code>archived</code>（已离职）：软归档，不删任何数据——消息、简报、任务时间线、知识署名、对话历史全部原样保留。</li>
+    <li><strong>自动归档清扫</strong>：扩展 <code>sweepIdleSessions</code> 覆盖全部手工会话 kind；离线超阈值（默认 72 小时，可配）且名下无未完成任务自动转 <code>archived</code>，写系统事件留痕。</li>
+    <li><strong>归档后的可见性</strong>：从花名册默认视图、<code>get_context</code> 名册、@ 提及补全、任务派发候选、部门在册人数中剔除；部门频道内历史发言原样保留（对应 Knowe 成员移出后灰显保留）。</li>
+    <li><strong>花名册 UI</strong>：底部「已离职」折叠区（灰显头像）+ 「一键归档全部超期离线员工」按钮 + 彻底删除（复用硬删，二次确认）。</li>
+    <li><strong>自动复活（新增实现）</strong>：注册同名时若命中 archived 员工，恢复 online、原部门/职位/档案无缝接回（<code>store.ts</code> 新增复活分支）。</li>
+  </ul>
+  <p class="ref">涉及：protocol（AgentStatus）、store.ts（清扫 + 复活 + 查询过滤）、office.ts（归档策略与事件）、server.ts（批量归档端点）、App.tsx（离职折叠区）。体量：小。</p>
+</section>
+
+<h2>迭代四 <span class="tag p1">P1</span>审批卡：AI 只有提议权（可配置）</h2>
+<section class="card">
+  <div class="goal">目标：高风险动作先过人，落地 Knowe「审批卡 + 倒计时 + 四终态」，但保持开发者友好——可配置闸门，默认自动通过。</div>
+  <h3>改动内容</h3>
+  <ul>
+    <li>新增 <code>approvals</code> 表（migration 13）：类型、payload、发起人、过期时间、终态（已确认/已拒绝/已超时/已取消），倒计时以 Hub 服务端时钟为准。</li>
+    <li>首批拦截：<code>handoff_task</code> 孵化可写工作区的新 CLI、托管席位以「可写工作区」启动运行。</li>
+    <li>审批卡经 SSE 推 Web/桌面端：卡片带倒计时 + 确认/拒绝；超时自动撤回（超时 ≠ 拒绝）；结果以系统消息回告发起 agent。</li>
+    <li>配置项：超时时长（含不限时）与「自动通过」开关——默认自动通过，保持全自动体验。</li>
+    <li>桌面端托盘通知：有待审卡时弹系统通知。</li>
+  </ul>
+  <div class="risk">风险：审批挂起期间发起方 CLI 可能已结束会话，结果回告只能走收件箱异步送达——提示词里写明「提交后不必等待，结果会进收件箱」。</div>
+  <p class="ref">涉及：migrations.ts、store.ts、office.ts、bus.ts（SSE 事件）、server.ts、App.tsx（审批卡组件）、apps/desktop（托盘通知）。体量：中。</p>
+</section>
+
+<h2>迭代五 <span class="tag p1">P1</span>融合新增：任务自动拆解（plan_task）</h2>
+<section class="card">
+  <div class="merge-note">本轮对照 Knowe 新增——Knowe 的 Coordinator 会自动把一句话任务拆成子任务、分派给合适的 Worker 并汇总；我们目前只有「派发」，没有「拆解」。</div>
+  <div class="goal">目标：老板一句话派活 → 自动拆成可验收的子任务 → 按职位/空闲度派发 → 完成汇总。与迭代一的验收环天然衔接（子任务各自进 review，父任务聚合）。</div>
+  <h3>改动内容</h3>
+  <ul>
+    <li>新增 MCP 工具 <code>plan_task</code>（或主管增强）：输入一句话目标，由指定托管 agent 产出拆解计划（子任务标题/描述/建议承接人），批量落 <code>create_task</code>。</li>
+    <li>子任务带 <code>parentId</code>（migration 14）：父任务不直接执行，状态由子任务聚合（全部 done → 父进 review 等验收）。</li>
+    <li>网页「分派」表单增加「自动拆解」开关；拆解结果以卡片形式回显，可人工调整后再确认执行。</li>
+  </ul>
+  <p class="ref">涉及：protocol（Task 增加 parentId / 聚合状态）、migrations.ts、store.ts、tools.ts（plan_task）、office.ts（聚合推进）、App.tsx（分派表单）。体量：中。建议与迭代一/二/三合并发版。</p>
+</section>
+
+<h2>迭代六 <span class="tag p1">P1</span>融合新增：runner 进程资源寿命管理</h2>
+<section class="card">
+  <div class="merge-note">本轮对照 Knowe 新增——Knowe 的 ProjectRuntime 管「活过一次调用的资源」（后台进程/浏览器）：slot 池 + 三道关闭口（engine.stop / 空闲回收 / atexit 兜底）。我们托管 CLI 的 <code>registerKill</code> + <code>taskkill /T</code> 已有雏形，但缺两道保险。</div>
+  <div class="goal">目标：托管回合异常结束后不留僵尸子进程；hub 退出时托管 CLI 进程树被强制回收（否则 codex exec / npm run dev 永久占端口）。</div>
+  <h3>改动内容</h3>
+  <ul>
+    <li><strong>hub 退出兜底</strong>：hub 进程关闭（SIGTERM/SIGINT/崩溃）时，遍历托管运行中注册的 kill 句柄，强制 <code>taskkill /T /F</code> 回收全部子进程树（对齐 Knowe atexit 兜底）。</li>
+    <li><strong>空闲回收</strong>：托管回合结束后，若该工位长时间无新任务，二次扫描其仍存活的 CLI 子进程并清理（针对「回合已结束但派生的 dev server 还占着端口」类问题）。</li>
+    <li>把当前分散的 <code>registerRunKill</code> 统一收拢到 run 注册表，供 shutdown / sweep 复用。</li>
+  </ul>
+  <p class="ref">涉及：office.ts（run kill 注册表 + shutdown 钩子）、runners.ts（runCli 的 registerKill 透传）、server.ts（app onClose 调用）、index.ts（进程信号处理）。体量：小-中。建议独立发版，便于回归。</p>
+</section>
+
+<h2>迭代七 <span class="tag p2">P2</span>UI 升级专项：从仪表盘走向 IM</h2>
+<section class="card">
+  <div class="goal">目标：把办公室主视图从「事件面板」重构为「以聊天流为中心的会话界面」，缩小与 Knowe 的体验差距。分三步走，每步可独立发布。</div>
+  <h3>与 Knowe 的差距清单（沿用原计划）</h3>
+  <table>
+    <tr><th>维度</th><th>Knowe</th><th>我们现状</th></tr>
+    <tr><td>布局范式</td><td>左侧会话列表（未读徽标）+ 中间聊天流 + 右侧花名册的 IM 三栏</td><td>事件 feed + 面板堆叠的仪表盘</td></tr>
+    <tr><td>卡片化交互</td><td>审批卡 / 任务卡 / 文件卡嵌入聊天流，带按钮、倒计时、反馈历史</td><td>纯文本事件流，操作分散</td></tr>
+    <tr><td>过程可见性</td><td>成员流式打字、工作阶段提示、可折叠推理面板</td><td>只有 read_logs 静态日志与终端页</td></tr>
+    <tr><td>身份情感化</td><td>插画头像、会话头像拼贴、「正在工作」状态动效</td><td>字母头像 + 角色色环</td></tr>
+    <tr><td>全局能力</td><td>⌘K 全局搜索、收藏、深色主题、中英切换</td><td>无全局搜索、无深色主题</td></tr>
+    <tr><td>输入体验</td><td>@ 自动补全、拖拽附件、Ctrl+Enter</td><td>纯文本输入框</td></tr>
+  </table>
+  <h3>第一步：聊天流为中心的主视图重构（大）</h3>
+  <ul>
+    <li>IM 三栏：左 = 频道/部门会话列表（未读徽标 + 摘要），中 = 消息流 + 输入区，右 = 花名册（按部门分组）。</li>
+    <li>消息流卡片化：@提及高亮、任务派发/交接/简报渲染成结构化卡片（点击跳任务时间线），为迭代四审批卡预留同一套卡片组件。</li>
+    <li>输入区：@ 自动补全浮层（成员/部门/@all）、Ctrl+Enter 发送。</li>
+  </ul>
+  <h3>第二步：过程可见性（中）</h3>
+  <ul>
+    <li>托管运行时把 runner 输出以 SSE 流式推入会话，渲染「成员正在工作」折叠面板，完成折叠为摘要。</li>
+    <li>花名册状态动效：空闲/工作中/离线，工作中的可一键查看输出。</li>
+  </ul>
+  <h3>第三步：全局体验（中）</h3>
+  <ul>
+    <li>Ctrl+K 全局搜索：消息/任务/简报/知识/成员五类，SQLite FTS5 建索引。</li>
+    <li>深色主题（CSS 变量已就绪，补 token + 切换 + 桌面记忆）。</li>
+    <li>头像升级：基于名字的确定性 SVG 生成（DiceBear 风格本地生成，不引外部请求）。</li>
+  </ul>
+  <p class="ref">体量合计大，分三步各自发版。</p>
+</section>
+
+<h2>迭代八 <span class="tag p2">P2</span>记忆分层：滚动摘要</h2>
+<section class="card">
+  <div class="goal">目标：解决 message 表只增不减、get_context 只取最近 N 条导致老信息实际丢失的问题。对应 Knowe 三层记忆（最近活动 / 滚动摘要 / 历史归档）。</div>
+  <ul>
+    <li>按频道/部门维护滚动摘要：消息超阈值触发压缩（指定托管 agent 执行摘要任务，或暴露 <code>summarize_channel</code> 工具）。</li>
+    <li><code>get_context</code> 返回「频道滚动摘要 + 最近消息」；历史消息留库按需查。</li>
+    <li>摘要入库有版本，UI 可查看「本频道进展摘要」。</li>
+  </ul>
+  <p class="ref">放最后：依赖摘要生成的调度设计，且在 UI 重构后收益更直观。体量：中。</p>
+</section>
+
+<h2>其他建议提升项（随迭代顺带做）</h2>
+<section class="card">
+  <table>
+    <tr><th>事项</th><th>说明</th><th>建议时机</th></tr>
+    <tr><td>运行统计页</td><td>托管席位运行次数/时长/成功失败率，按成员与部门聚合（对标 Knowe 用量面板，统计维度用「回合」）</td><td>迭代七第三步一起</td></tr>
+    <tr><td>E2E 冒烟</td><td>Playwright 起 Hub + Web，跑「注册 → 发消息 → 建任务 → 验收」主链路</td><td>迭代一后</td></tr>
+    <tr><td>新手引导</td><td>空办公室引导卡（接入哪个 CLI、跑通第一条消息），对标 Knowe「10 分钟见到团队干活」</td><td>迭代七第一步一起</td></tr>
+    <tr><td>README 与文档</td><td>每个迭代交付后同步 README 功能矩阵与截图；机制类设计沉淀到 docs/</td><td>持续</td></tr>
+  </table>
+</section>
+
+<h2>排期与顺序总结</h2>
+<section class="card">
+  <table>
+    <tr><th>顺序</th><th>迭代</th><th>优先级</th><th>体量</th><th>交付判定</th></tr>
+    <tr><td>1</td><td>前置事实修正（3 处）</td><td>P0</td><td>小</td><td>闲置清扫覆盖 10 家；archived 同名复活生效；kb origin 由工具层自动补填</td></tr>
+    <tr><td>2</td><td>任务状态机 + 验收环</td><td>P0</td><td>小-中</td><td>非法迁移被拒；done 必经验收；时间线完整；与交接/审批的衔接定义生效</td></tr>
+    <tr><td>3</td><td>知识策展生命周期</td><td>P1</td><td>小</td><td>AI 知识默认待审；检索只出生效文档；证据链可跳转</td></tr>
+    <tr><td>4</td><td>僵尸员工清理与离职档案</td><td>P1</td><td>小</td><td>超期离线自动归档；名册/get_context 只剩活跃；历史完整保留；同名重注册自动复活</td></tr>
+    <tr><td>5</td><td>任务自动拆解 plan_task</td><td>P1</td><td>中</td><td>一句话拆成子任务并派发；父任务聚合进 review</td></tr>
+    <tr><td>6</td><td>审批卡</td><td>P1</td><td>中</td><td>两类高危动作可拦截；四终态 + 服务端倒计时；默认自动通过</td></tr>
+    <tr><td>7</td><td>runner 进程寿命管理</td><td>P1</td><td>小-中</td><td>hub 退出/空闲回收无僵尸进程；回归无副作用</td></tr>
+    <tr><td>8</td><td>UI 升级（三步）</td><td>P2</td><td>大</td><td>IM 三栏；卡片化消息；流式工作面板；Ctrl+K；深色主题</td></tr>
+    <tr><td>9</td><td>滚动摘要</td><td>P2</td><td>中</td><td>get_context 携带频道摘要；长频道上下文不丢失</td></tr>
+  </table>
+  <ul>
+    <li>1–5 建议合并为一次发版（体量都小且互相耦合：前置修正服务 2/3/4，plan_task 依赖验收环）；migration 11–14 连续。</li>
+    <li>6 独立发版（approvals 表 + 桌面托盘）；7 独立发版便于回归；8 按三步各自发版避免大重构；9 最后。</li>
+    <li>每次发版遵循项目惯例：测试全绿 → <code>pnpm dist</code> 刷新根目录 exe → 提交推送。</li>
+  </ul>
+</section>
+
+<h2>明确不做的事</h2>
+<section class="card">
+  <ul>
+    <li><strong>不自建成员运行时 / 按成员绑模型</strong>——AgentsOffice 的定位是编排外部 CLI，agent 自带模型（Knowe 恰恰相反：自建 Agent + 自由配模型，这是本质分工差异）。</li>
+    <li><strong>不照搬独立 harness 层</strong>——机制保证直接硬化进 store / office 现有链路；等 runner 种类与并发规模显著增长后再评估抽层。</li>
+    <li><strong>不做「私聊写回」类机制</strong>——消息本就全部落库、对主管可见，没有黑箱通道问题。</li>
+    <li><strong>不把审批做成不可关闭的边界</strong>——用户群是开发者，自动化优先，审批默认关闭、按需收紧。</li>
+    <li><strong>不做 token 计费</strong>——统计维度统一用「回合」而非金额。</li>
+  </ul>
+</section>
+
+<footer>
+  AgentsOffice 最终迭代计划（融合版）｜ 2026-08-13 ｜ 本文档取代并整合《iteration-plan-2026-08.html》与 Knowe 对照分析；随迭代交付滚动更新。
+</footer>
+
+</div>
+</body>
+</html>

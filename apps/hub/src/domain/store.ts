@@ -5,6 +5,9 @@ import type {
   AgentCard,
   AgentKind,
   AgentStatus,
+  DriveCapability,
+  DriveMode,
+  LlmCall,
   BriefInput,
   KbDoc,
   KbSourceType,
@@ -163,6 +166,23 @@ interface AgentRow {
   meta: string;
   last_seen_at: number | null;
   created_at: number;
+  parent_id?: string | null;
+  drive_mode?: string | null;
+}
+
+/** 终端驱动可识别的 CLI（办公室内置终端里能开的那几种） */
+const PTY_KINDS = new Set(["codex-cli", "claude-cli", "kimi-cli"]);
+
+/**
+ * 推断驱动能力：托管进程 > 内置终端伪终端 > 续聊凭证 > 收件箱。
+ * 纯函数，只看类型与 meta（shellTermId 在终端退出时由驱动器清除）。
+ */
+export function inferDriveCapability(kind: string, meta: Record<string, unknown>): DriveCapability {
+  if (kind.endsWith("-managed")) return "managed";
+  if (PTY_KINDS.has(kind) && typeof meta.shellTermId === "string") return "pty";
+  if (kind === "codex-cli" && typeof meta.threadId === "string") return "resume";
+  if (kind === "claude-cli" && typeof meta.sessionId === "string") return "resume";
+  return "inbox";
 }
 
 /** 本地时区的 YYYY-MM-DD，作为 token 日结键 */
@@ -171,15 +191,19 @@ function dayKey(): string {
 }
 
 function rowToAgent(row: AgentRow): AgentCard {
+  const meta = JSON.parse(row.meta ?? "{}") as Record<string, unknown>;
   return {
     id: row.id,
     name: row.name,
     kind: row.kind as AgentKind,
     status: row.status as AgentStatus,
     workspace: row.workspace,
-    meta: JSON.parse(row.meta ?? "{}"),
+    meta,
     lastSeenAt: row.last_seen_at,
     createdAt: row.created_at,
+    parentId: row.parent_id ?? null,
+    driveMode: (row.drive_mode as DriveMode | null) ?? "auto",
+    drive: inferDriveCapability(row.kind, meta),
   };
 }
 
@@ -738,6 +762,10 @@ export class OfficeStore {
     this.db.prepare("DELETE FROM token_usage WHERE agent_id = ?").run(agentId);
     this.db.prepare("DELETE FROM history WHERE agent_id = ?").run(agentId);
     this.db.prepare("DELETE FROM group_members WHERE agent_id = ?").run(agentId);
+    // 下级不能变成孤儿：挂回被删者的上级（或回到顶层）
+    this.db
+      .prepare("UPDATE agents SET parent_id = ? WHERE parent_id = ?")
+      .run(agent.parentId ?? null, agentId);
     this.db.prepare("DELETE FROM agents WHERE id = ?").run(agentId);
     return true;
   }
@@ -796,9 +824,50 @@ export class OfficeStore {
     this.db.prepare("UPDATE agents SET status = ? WHERE id = ?").run(status, agentId);
   }
 
+  // ---------- 指挥层级（控制层） ----------
+
+  /** 设置上级；parentId 为 null 表示回到顶层平级 */
+  setAgentParent(agentId: string, parentId: string | null): void {
+    this.db.prepare("UPDATE agents SET parent_id = ? WHERE id = ?").run(parentId, agentId);
+  }
+
+  setDriveMode(agentId: string, mode: DriveMode): void {
+    this.db.prepare("UPDATE agents SET drive_mode = ? WHERE id = ?").run(mode, agentId);
+  }
+
+  /** 直属下级（不含已归档） */
+  listChildren(parentId: string): AgentCard[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM agents WHERE parent_id = ? AND status != 'archived' ORDER BY created_at ASC",
+      )
+      .all(parentId) as unknown as AgentRow[];
+    return rows.map(rowToAgent);
+  }
+
+  /** 上级链（由近到远，防环：最多 16 层） */
+  ancestors(agentId: string): AgentCard[] {
+    const chain: AgentCard[] = [];
+    const seen = new Set<string>([agentId]);
+    let current = this.getAgentById(agentId);
+    while (current?.parentId && !seen.has(current.parentId) && chain.length < 16) {
+      seen.add(current.parentId);
+      const parent = this.getAgentById(current.parentId);
+      if (!parent) break;
+      chain.push(parent);
+      current = parent;
+    }
+    return chain;
+  }
+
   /** 变更成员类型（手工会话转托管用） */
   updateAgentKind(agentId: string, kind: AgentKind): void {
     this.db.prepare("UPDATE agents SET kind = ? WHERE id = ?").run(kind, agentId);
+  }
+
+  /** 变更工作目录（编队隔离：下级迁入自己的 worktree） */
+  updateAgentWorkspace(agentId: string, workspace: string | null): void {
+    this.db.prepare("UPDATE agents SET workspace = ? WHERE id = ?").run(workspace, agentId);
   }
 
   /** 改名（工号唯一）；冲突时返回 null */
@@ -1415,6 +1484,17 @@ export class OfficeStore {
     return rows.map((r) => this.briefFromRow(r));
   }
 
+  listBriefsByAgent(agentId: string, limit = 5): OfficeBrief[] {
+    const rows = this.db
+      .prepare(
+        `SELECT b.*, COALESCE(a.name, '已离职成员') AS agent_name FROM briefs b
+         LEFT JOIN agents a ON a.id = b.agent_id
+         WHERE b.agent_id = ? ORDER BY b.created_at DESC LIMIT ?`,
+      )
+      .all(agentId, limit) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => this.briefFromRow(r));
+  }
+
   private briefFromRow(row: Record<string, unknown>): OfficeBrief {
     return {
       id: row.id as string,
@@ -1669,6 +1749,100 @@ export class OfficeStore {
       .prepare("UPDATE kb_docs SET status = ?, updated_at = ? WHERE id = ?")
       .run(status, now(), id);
     return this.getKbDoc(id);
+  }
+
+  // ---------- 模型网关流水 ----------
+
+  insertLlmCall(input: Omit<LlmCall, "id" | "at" | "agentName"> & { at?: number }): string {
+    const id = uuid();
+    this.db
+      .prepare(
+        `INSERT INTO llm_calls(id, at, agent_id, channel, provider, model, label, batch, status,
+         input_tokens, output_tokens, cache_hit_tokens, cost_usd, ms, error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.at ?? now(),
+        input.agentId,
+        input.channel,
+        input.provider,
+        input.model,
+        input.label,
+        input.batch,
+        input.status,
+        input.inputTokens,
+        input.outputTokens,
+        input.cacheHitTokens,
+        input.costUsd,
+        input.ms,
+        input.error,
+      );
+    if (input.agentId && input.inputTokens + input.outputTokens > 0) {
+      this.addTokens(input.agentId, input.inputTokens + input.outputTokens);
+    }
+    return id;
+  }
+
+  listLlmCalls(limit = 50): LlmCall[] {
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, a.name AS agent_name FROM llm_calls c LEFT JOIN agents a ON a.id = c.agent_id
+         ORDER BY c.at DESC LIMIT ?`,
+      )
+      .all(limit) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: r.id as string,
+      at: r.at as number,
+      agentId: (r.agent_id as string) ?? null,
+      agentName: (r.agent_name as string) ?? null,
+      channel: r.channel as LlmCall["channel"],
+      provider: r.provider as string,
+      model: r.model as string,
+      label: (r.label as string) ?? null,
+      batch: (r.batch as string) ?? null,
+      status: r.status as LlmCall["status"],
+      inputTokens: r.input_tokens as number,
+      outputTokens: r.output_tokens as number,
+      cacheHitTokens: r.cache_hit_tokens as number,
+      costUsd: r.cost_usd as number,
+      ms: r.ms as number,
+      error: (r.error as string) ?? null,
+    }));
+  }
+
+  /** 汇总：since 之后（缺省全部）的调用数 / token / 费用 */
+  llmTotals(since = 0): { calls: number; inputTokens: number; outputTokens: number; costUsd: number } {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS i,
+         COALESCE(SUM(output_tokens),0) AS o, COALESCE(SUM(cost_usd),0) AS c
+         FROM llm_calls WHERE at >= ?`,
+      )
+      .get(since) as { calls: number; i: number; o: number; c: number };
+    return { calls: row.calls, inputTokens: row.i, outputTokens: row.o, costUsd: row.c };
+  }
+
+  llmByAgent(limit = 10): Array<{
+    agentId: string | null;
+    agentName: string | null;
+    calls: number;
+    costUsd: number;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT c.agent_id AS agentId, a.name AS agentName, COUNT(*) AS calls,
+         COALESCE(SUM(c.cost_usd),0) AS costUsd
+         FROM llm_calls c LEFT JOIN agents a ON a.id = c.agent_id
+         GROUP BY c.agent_id ORDER BY costUsd DESC LIMIT ?`,
+      )
+      .all(limit) as unknown as Array<{
+      agentId: string | null;
+      agentName: string | null;
+      calls: number;
+      costUsd: number;
+    }>;
+    return rows;
   }
 }
 

@@ -1,5 +1,8 @@
 import type {
   AgentCard,
+  CommanderRuntime,
+  DriveMode,
+  GatewayStats,
   KbDoc,
   IntegrationClient,
   LogEntry,
@@ -195,7 +198,7 @@ export const api = {
     ),
   createManagedAgent: (input: {
     name: string;
-    kind: "codex" | "cursor" | "claude" | "kimi" | "qoder" | "kilo";
+    kind: "codex" | "cursor" | "claude" | "kimi" | "qoder" | "kilo" | "deepseek" | "deepseek-code" | "dsh";
     workspace: string;
     sandbox: "read-only" | "workspace-write";
     model?: string;
@@ -351,7 +354,53 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
     }).then((r) => json<ShellTermInfo>(r)),
-  shellTermClose: (id: string) =>
+  /** 编队：把成员挂到某位上级名下（null 回到顶层平级） */
+  setAgentParent: (id: string, parentId: string | null) =>
+    fetch(`/api/agents/${id}/parent`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ parentId }),
+    }).then((r) => json<{ ok: boolean; agent: AgentCard }>(r)),
+  setAgentMode: (id: string, mode: DriveMode) =>
+    fetch(`/api/agents/${id}/mode`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode }),
+    }).then((r) => json<{ ok: boolean; agent: AgentCard }>(r)),
+  gatewayStats: () => fetch("/api/gateway/stats").then((r) => json<GatewayStats>(r)),
+  /** 指挥台：新建指挥官 */
+  createCommander: (input: {
+    runtime: CommanderRuntime;
+    name?: string;
+    workspace?: string;
+    model?: string;
+    writable?: boolean;
+  }) =>
+    fetch("/api/commanders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    }).then((r) => json<{ ok: boolean; agent: AgentCard }>(r)),
+  /** 换模型接管历史会话：托管工位原地切换，手工会话新建指挥官继承 */
+  takeover: (id: string, input: { runtime: CommanderRuntime; model?: string }) =>
+    fetch(`/api/agents/${id}/takeover`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    }).then((r) => json<{ ok: boolean; agent: AgentCard; inPlace: boolean }>(r)),
+  /** 编队隔离：下级独立 worktree 相对分叉点的改动 */
+  agentChanges: (id: string) =>
+    fetch(`/api/agents/${id}/changes`).then((r) =>
+      json<{ branch: string; base: string; merged: boolean; files: string[]; stat: string; patch: string; truncated: boolean }>(r),
+    ),
+  /** 把下级改动应用到上级工作区（只改工作树，不提交） */
+  mergeAgent: (id: string, mode: "apply" | "threeway" = "apply") =>
+    fetch(`/api/agents/${id}/merge`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode }),
+    }).then((r) => json<{ ok: boolean; files: string[]; target: string }>(r)),
+  shellTermClose:(id: string) =>
     fetch(`/api/shellterms/${id}`, { method: "DELETE" }).then((r) => json<{ ok: boolean }>(r)),
 };
 

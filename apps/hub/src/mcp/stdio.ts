@@ -20,7 +20,7 @@ import {
  * 用法：node dist/mcp/stdio.js [hubBaseUrl]（缺省读 AGENT_OFFICE_URL / 4517）
  */
 
-const base = (process.argv[2] ?? process.env.AGENT_OFFICE_URL ?? "http://127.0.0.1:4517").replace(
+const base = (process.env.AGENT_OFFICE_URL || process.argv[2] || "http://127.0.0.1:4517").replace(
   /\/+$/,
   "",
 );

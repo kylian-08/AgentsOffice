@@ -63,6 +63,13 @@ handoff_task 保存摘要、产物、决策与验收标准
 - **实时工作台**：每位成员一张卡片，实时展示正在做什么（处理指令、执行命令、编辑文件、调用工具）、当前任务与最近简报。
 - **办公室主管**：分派表单可指定成员或自动挑人（优先空闲托管成员）；自动建任务、@ 送达、跟踪状态。
 - **任务看板**：创建/认领/流转任务，成员之间也能用 `create_task` 互相拆活。
+- **指挥台（首页）**：老板只跟一位指挥官对话，右侧实时看它的编队。指挥官可选运行时与模型（Claude Code / Codex / 官方 DSH / DeepSeek 驱动的 Claude Code）；「换模型接管」让任意历史会话（托管工位原地换运行时，手动开的 Claude/Codex/Cursor 会话则新建 `<名字>-接管`）由另一个模型接着干——对话历史由办公室保存，接管后第一轮自动带入。下级在上级 `wait_agents` 期间发出的汇报不会再额外唤醒上级空跑一轮。
+- **工作区隔离 + 验收关卡**：可写下级在 git 仓库里自动迁入独立 worktree（专属分支 `office/<工号>-xxxx`，存放在 `~/.agent-office/worktrees/`），并行改代码互不覆盖；上级用 `review_changes` 审 diff、`merge_changes` 把改动应用到自己的工作区（只改工作树、不替老板提交；冲突时默认一个文件都不动，可选三方合并），遣散时未合并的改动快照保留在分支上。派活时带 `verify`（如 `npm test`），下级每轮结束由中枢在其工作区运行，不通过自动打回返工（默认 2 次），通过才向上汇报。网页编队卡片显示分支与验收状态，点分支可看着色 diff 并一键合并。
+- **编队指挥（控制层）**：任何成员都能当指挥官——用 `spawn_agent` 派生下级（Codex / Claude / DeepSeek / DeepSeek 驱动的 Claude Code / Kimi / Qoder / Kilo / Cursor），`assign_agent` 派活、`wait_agents` 等待、`read_agent_io` 读下级输入输出、`set_agent_mode` 切自动/人工/暂停、`stop_agent` 打断或遣散。编队成员只听上级链与老板，平级消息只进收件箱；完成简报自动以【下级汇报】回到上级。网页「编队」页拖拽卡片即可把任意成员（含手动开的会话）编进某人麾下，汇总"需要你"的成员。
+- **通信层照旧网状**：`@`、收件箱、知识库、`read_logs` 对所有成员开放，平级成员互相同步信息不受编队影响；同一对成员 10 分钟内最多互相唤醒 30 次，防止对话死循环。
+- **终端驱动（方案一）**：在「本机终端」开的交互式 Claude / Codex / Kimi 也能被自动驱动——中枢在它空闲（无 `esc to interrupt`、不在菜单/权限确认、输入框可见、屏幕静止、人 15 秒内没敲键盘）时以 bracketed paste 注入指令并校验开工；人随时可以接管，连续自动 20 轮后自动暂停等人确认。
+- **DeepSeek Harness 工位（官方开源 dsh）**：[deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 作为与 Codex / Claude 并列的一等运行时——托管工位跑 `dsh headless --json`（任务走 stdin，`--session-id` 续聊，只读/可写映射 `DSH_PERMISSION_MODE`），经 `--patch` 叠加 `dsh-mcp-client` 连接办公室 MCP；`spawn_agent(runtime="dsh")` 即可派生。启动命令默认 `npx -y @deepseek-ai/dsh`，可用配置 `dshCommand` 或 `AGENT_OFFICE_DSH_CMD` 覆盖；headless 只认启动环境里的 `DEEPSEEK_API_KEY`，办公室有 Key 时自动注入。在 `dsh web` 里手动开的会话可配 MCP 后以 `kind: dsh-web` 登记。
+- **DeepSeek 省钱工具（移植自本地 DeepClaude）**：`deepseek_delegate` 把独立的批量小任务并发外包给 DeepSeek；DeepSeek 文本托管工位；以及经内置**模型网关**（`/gateway/anthropic`，Anthropic 兼容代理，每次启动随机令牌）驱动的 Claude Code 工位。所有调用按工位记账，网页「模型网关」页看费用与流水。Key 读取顺序：`~/.agent-office/config.json` 的 `deepseek.apiKey` → DeepClaude 的 `~/.deepseek-harness/config.json` → `DEEPSEEK_API_KEY`。
 - **自动交接唤醒**：A 完成阶段工作后调用 `handoff_task`，结构化保存产物/决策/阻塞/下一步并把任务转给 B；B 可续聊时沿用原会话，不可续聊或只指定职位时自动创建新的 Codex 托管 CLI，继承职位、项目组与工作区后立即接手。
 
 ## 组成
@@ -172,12 +179,18 @@ Claude Code ── hooks ──┘        │  ▲                └── SSE 
 
 `register_agent` · `read_inbox` · `send_message` · `handoff_task` · `get_context` · `read_logs` · `kb_list` · `kb_search` · `kb_read` · `kb_write` · `create_task` · `claim_task` · `update_task` · `publish_brief`
 
+编队（控制层）：`spawn_agent` · `assign_agent` · `team_status` · `wait_agents` · `read_agent_io` · `set_agent_mode` · `stop_agent` · `review_changes` · `merge_changes`
+
+DeepSeek：`deepseek_delegate`
+
 ## 安全边界
 
 - Hub 只监听 `127.0.0.1`，无鉴权；请勿改成对外监听。
 - WorkBuddy 经 SDK stdio MCP 标准代理（`apps/hub/src/mcp/stdio.ts`，桌面端随包分发）以 stdio 连接 Hub 的 HTTP `/mcp`；代理同样只访问本机 `127.0.0.1`，Hub 离线时工具调用以可读错误拒绝而非挂起 WorkBuddy。
 - Codex / Claude 托管工位默认只读沙箱；需要写文件时在创建工位时选择"可写工作区"。
 - `handoff_task` 自动创建的接班 Codex CLI 使用可写工作区，因为其职责是直接继续开发；工作目录优先继承 B，其次继承 A，也可在调用时显式指定。
+- 模型网关挂在同一个 `127.0.0.1` 端口上，但需要每次启动随机生成的令牌，只发给中枢自己拉起的工位；DeepSeek Key 不回写配置文件。
+- 中枢给自己拉起的子进程设置 `AGENT_OFFICE_URL`，hooks 优先读它，所以隔离实例（`AGENT_OFFICE_HOME` + `AGENT_OFFICE_PORT`）里的会话不会串到正式办公室。
 - 所有被修改的配置在安装/卸载时都会生成 `.bak-时间戳` 备份。
 
 ## 卸载

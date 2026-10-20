@@ -14,6 +14,7 @@
     "@fastify/websocket": "^11.0.2",
     "@lydell/node-pty": "1.2.0-beta.12",
     "@modelcontextprotocol/sdk": "^1.12.0",
+    "@xterm/headless": "5.5.0",
     "fastify": "^5.2.1",
     "smol-toml": "^1.3.1",
     "unpdf": "^1.8.0",

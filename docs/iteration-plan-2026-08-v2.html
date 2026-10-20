@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AgentsOffice · 迭代计划 v2（2026-08）</title>
+<style>
+  :root {
+    --bg: #edf0f3;
+    --panel: #ffffff;
+    --ink: #1b2530;
+    --muted: #64748b;
+    --line: #dde3e9;
+    --accent: #c7402d;
+    --indigo: #2f5d8c;
+    --ok: #2e8f5b;
+    --warn: #c98a1b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    line-height: 1.7;
+    font-size: 15px;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 40px 24px 80px; }
+  header { border-bottom: 3px solid var(--accent); padding-bottom: 20px; margin-bottom: 32px; }
+  header h1 { margin: 0 0 8px; font-size: 26px; }
+  header .meta { color: var(--muted); font-size: 13px; line-height: 1.9; }
+  h2 {
+    font-size: 20px; margin: 40px 0 12px; padding-left: 10px;
+    border-left: 4px solid var(--accent);
+  }
+  h3 { font-size: 16px; margin: 24px 0 8px; color: var(--indigo); }
+  section.card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 20px 24px; margin: 16px 0;
+    box-shadow: 0 1px 2px rgba(27,37,48,.05), 0 2px 8px rgba(27,37,48,.05);
+  }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f4f7f9; font-weight: 600; white-space: nowrap; }
+  code {
+    background: #f0f3f6; border: 1px solid var(--line); border-radius: 4px;
+    padding: 1px 5px; font-size: 13px; font-family: Consolas, "Courier New", monospace;
+  }
+  .tag {
+    display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px;
+    padding: 1px 10px; margin-right: 6px; vertical-align: middle;
+  }
+  .p0 { background: rgba(199,64,45,.12); color: var(--accent); }
+  .p1 { background: rgba(201,138,27,.14); color: var(--warn); }
+  .p2 { background: rgba(47,93,140,.12); color: var(--indigo); }
+  .release { background: rgba(47,93,140,.08); border-left: 4px solid var(--indigo); padding: 10px 16px; border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 14px; }
+  .goal {
+    background: rgba(46,143,91,.07); border-left: 4px solid var(--ok);
+    padding: 10px 16px; border-radius: 0 8px 8px 0; margin: 12px 0;
+  }
+  .risk {
+    background: rgba(199,64,45,.06); border-left: 4px solid var(--accent);
+    padding: 10px 16px; border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 14px;
+  }
+  .note {
+    background: rgba(201,138,27,.08); border-left: 4px solid var(--warn);
+    padding: 10px 16px; border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 14px;
+  }
+  ul, ol { padding-left: 22px; }
+  li { margin: 4px 0; }
+  .ref { color: var(--muted); font-size: 13px; }
+  footer { margin-top: 48px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>AgentsOffice · 迭代计划 v2</h1>
+  <div class="meta">
+    编写日期：2026-08-13<br>
+    基线：commit 2faa00d（部门-职位模型 / 任务中心 / 文档收录已上线）<br>
+    取代：<code>iteration-plan-2026-08.html</code>、<code>iteration-plan-2026-08-final.html</code><br>
+    相对 final 版的调整：<strong>修正②降级 · 状态枚举对齐代码 · runner 寿命提前至发版二 · 拆分 1–5 合并发版 · 排期重排</strong>
+  </div>
+</header>
+
+<section class="card">
+  <h2 style="margin-top:0">总体判断（不变）</h2>
+  <p>与 Knowe 对比后的核心结论不变：<strong>不需要照搬独立 harness 层</strong>，MCP 工具链路（留痕 / 投递保证 / 任务信封）已是我们的机制边界。差距在机制闭环与 UI 范式。</p>
+  <p>本版重点解决 final 版的三处问题：① 一项「事实修正」夸大工作量；② 发版粒度把两个状态机捆在一起；③ 任务状态措辞与现有 <code>TaskStatus</code> 不一致。</p>
+</section>
+
+<h2>发版一 <span class="tag p0">P0</span>机制闭环 + 名册瘦身</h2>
+<section class="card">
+  <div class="release">一次发版交付：前置修正 + 任务验收环 + 知识策展 + 僵尸员工清理。migration 11–12 连续；无 plan_task、无审批卡。</div>
+
+  <h3>0. 前置修正（同批提交，无独立 migration）</h3>
+  <table>
+    <tr><th>项</th><th>核查结论</th><th>实际工作</th></tr>
+    <tr>
+      <td>kb origin 证据链</td>
+      <td><code>origin</code> / <code>source_type</code> 列已存在</td>
+      <td><code>kb_write</code> 在 MCP 工具层自动补填 taskId / messageId 到 <code>origin</code>；知识卡可跳回任务时间线</td>
+    </tr>
+    <tr>
+      <td>archived 同名复活</td>
+      <td><strong>机制已存在</strong>——<code>registerAgent</code> 按 name 命中已有员工并刷回 <code>online</code>；<code>upsertAgentBySession</code> 兜底同路</td>
+      <td>小补：复活时写系统事件；<code>syncAgentToRoleDepartment</code> 重新同步部门；确认各查询不把 archived 挡在 name 命中路径外。「同名异类加后缀」仅 <code>registerTerminalAgent</code> 路径，不在此改</td>
+    </tr>
+    <tr>
+      <td>闲置清扫覆盖范围</td>
+      <td><strong>确实只覆盖 3 家</strong>——<code>sweepIdleSessions</code> 硬编码 cursor/codex/claude</td>
+      <td>扩展至全部手工会话 kind（zcode / opencode / kimi / qoder / kilo / trae / workbuddy 等）；为后续 archived 归档打底</td>
+    </tr>
+  </table>
+
+  <h3>1. 任务状态机硬化 + 验收环</h3>
+  <div class="goal">任务从「自由更新状态」变成「机制上不可能跳过验收」。</div>
+  <div class="note"><strong>状态枚举对齐代码</strong>：沿用现有 <code>in_progress</code>（文档不写 doing）；保留 <code>cancelled</code>；新增 <code>review</code>（待验收）、可选 <code>blocked</code>（阻塞）。合法迁移：</div>
+  <p><code>open → claimed → in_progress → review → done</code>；打回 <code>review → in_progress</code>；任意活跃态 → <code>cancelled</code> / <code>blocked</code>（按规则）。非法迁移在 <code>store.ts</code> 拒绝，MCP 返回明确错误。</p>
+  <ul>
+    <li>执行者最多推进到 <code>review</code>；<code>done</code> 只能由验收方（主管 agent 或任务中心「验收通过」）确认。</li>
+    <li>每次迁移强制写时间线事件（谁、从何状态、到何状态、附言）。</li>
+    <li>任务增加「验收标准」字段（migration 11）；<code>buildManagedPrompt</code> 引导验收方读文件 / 跑命令核对，不信简报。</li>
+    <li><strong>与 handoff 衔接</strong>：交接落定（accepted）后任务进 <code>review</code>，不直接 done——接任者完成的是阶段产出，验收仍由主管 / 用户执行。</li>
+    <li>任务中心 UI：待验收列、验收通过 / 打回、打回意见。</li>
+  </ul>
+  <p class="ref">涉及：protocol、store.ts、migrations.ts（v11）、tools.ts、App.tsx。体量：小-中。</p>
+
+  <h3>2. 知识策展：待审 → 生效 → 退役</h3>
+  <ul>
+    <li><code>kb_docs.status</code>（migration 12）：<code>pending / active / retired</code>。<code>sourceType = ai</code> 默认 pending，人工导入默认 active。</li>
+    <li><code>kb_search</code> / <code>kb_read</code> / <code>get_context</code> 只消费 active。</li>
+    <li>知识库页：待审队列（批准 / 驳回）；生效中可退役（可恢复）、可删除（二次确认）。</li>
+  </ul>
+  <p class="ref">涉及：migrations.ts（v12）、store.ts、office.ts、tools.ts、server.ts、App.tsx。体量：小。</p>
+
+  <h3>3. 僵尸员工清理与离职档案</h3>
+  <ul>
+    <li><code>AgentStatus</code> 增加 <code>archived</code>：软归档，消息 / 简报 / 任务时间线 / 知识署名 / 对话历史全部保留。</li>
+    <li><strong>自动归档</strong>：在扩展后的闲置清扫之上，离线超阈值（默认 72h，可配）且名下无未完成任务 → <code>archived</code>，写系统事件。</li>
+    <li><strong>可见性</strong>：从花名册默认、<code>get_context</code> 名册、@ 补全、任务派发候选、部门在册人数剔除；部门频道历史发言原样保留。</li>
+    <li><strong>UI</strong>：底部「已离职」折叠区 + 「一键归档全部超期离线」+ 彻底删除（硬删，二次确认）。</li>
+    <li><strong>复活</strong>：同名重注册走现有 <code>registerAgent</code> 路径 + 上述小补（事件 / 部门同步）。</li>
+  </ul>
+  <p class="ref">涉及：protocol、store.ts、office.ts、server.ts、App.tsx。体量：小。</p>
+
+  <h3>发版一交付判定</h3>
+  <ul>
+    <li>非法任务迁移被拒；done 必经验收；时间线与 handoff 衔接生效。</li>
+    <li>AI 知识默认待审；检索只出生效文档；证据链可跳转。</li>
+    <li>闲置清扫覆盖 10 家；超期离线可归档；名册 / get_context 只剩活跃员工；历史完整保留。</li>
+    <li>测试全绿 → <code>pnpm dist</code> → 提交推送。</li>
+  </ul>
+</section>
+
+<h2>发版二 <span class="tag p0">P0</span>runner 进程资源寿命管理</h2>
+<section class="card">
+  <div class="release">独立发版，便于回归。稳定性 bug 性质，优先于 plan_task 与审批卡。</div>
+  <div class="goal">托管回合异常结束或 Hub 退出后不留孤儿进程树（codex exec / npm run dev 占端口）。</div>
+  <div class="note">核查确认：<code>registerRunKill</code> + <code>taskkill /T /F</code> 已有，但 <code>index.ts</code> shutdown 只关 PTY / HTTP / DB，<strong>未遍历 kill 句柄</strong>。</div>
+  <ul>
+    <li><strong>Hub 退出兜底</strong>：SIGTERM / SIGINT / 崩溃时遍历托管运行注册的 kill 句柄，强制回收子进程树（对齐 Knowe atexit）。</li>
+    <li><strong>空闲回收</strong>：托管回合结束后，工位长时间无新任务时二次扫描仍存活的 CLI 子进程并清理。</li>
+    <li>收拢分散的 <code>registerRunKill</code> 到 run 注册表，供 shutdown / sweep 复用。</li>
+  </ul>
+  <p class="ref">涉及：office.ts、runners.ts、server.ts（onClose）、index.ts。无 schema 变更。体量：小-中。</p>
+  <h3>交付判定</h3>
+  <ul>
+    <li>Hub 正常 / 异常退出后无僵尸托管进程；端口不被遗留 dev server 占用。</li>
+    <li>现有托管回合回归无副作用。</li>
+  </ul>
+</section>
+
+<h2>发版三 <span class="tag p1">P1</span>任务自动拆解（plan_task）</h2>
+<section class="card">
+  <div class="release">独立发版——带 migration 14 与<strong>第二个状态机</strong>（父任务聚合），不与发版一捆在一起，便于定位问题。</div>
+  <div class="goal">一句话派活 → 拆成可验收子任务 → 按职位 / 空闲度派发 → 子任务各自 review，父任务聚合后等验收。</div>
+  <ul>
+    <li>新增 MCP 工具 <code>plan_task</code>：输入目标，托管 agent 产出拆解计划，批量 <code>create_task</code>。</li>
+    <li>子任务 <code>parentId</code>（migration 14）；父任务不直接执行，状态由子任务聚合（全部 done → 父进 review）。</li>
+    <li>网页分派表单「自动拆解」开关；结果卡片回显，人工调整后再确认执行。</li>
+  </ul>
+  <p class="ref">涉及：protocol、store.ts、tools.ts、office.ts、App.tsx。体量：中。</p>
+</section>
+
+<h2>发版四 <span class="tag p1">P1</span>审批卡：AI 只有提议权（可配置）</h2>
+<section class="card">
+  <div class="goal">高风险动作先过人；默认自动通过，开发者按需收紧。</div>
+  <ul>
+    <li><code>approvals</code> 表（migration 15）：类型、payload、发起人、过期时间、终态；服务端倒计时。</li>
+    <li>首批拦截：<code>handoff_task</code> 孵化可写 CLI、托管席位可写工作区启动。</li>
+    <li>SSE 推审批卡 + 桌面托盘通知；超时自动撤回（超时 ≠ 拒绝）。</li>
+    <li><strong>与验收环关系</strong>：审批（动作级）与验收（任务级）独立；顺序为「先过审批、后进验收」；审批失败不得推进任务状态。</li>
+  </ul>
+  <div class="risk">审批挂起期间发起方 CLI 可能已结束——结果走收件箱异步回告；提示词写明「提交后不必等待」。</div>
+  <p class="ref">涉及：migrations.ts、store.ts、office.ts、bus.ts、server.ts、App.tsx、apps/desktop。体量：中。</p>
+</section>
+
+<h2>发版五 <span class="tag p2">P2</span>UI 升级：从仪表盘走向 IM（三步）</h2>
+<section class="card">
+  <div class="goal">主视图从事件面板重构为以聊天流为中心的 IM；缩小与 Knowe 的体验差距。</div>
+  <table>
+    <tr><th>维度</th><th>Knowe</th><th>现状</th></tr>
+    <tr><td>布局</td><td>会话列表 + 聊天流 + 花名册 IM 三栏</td><td>事件 feed + 面板堆叠</td></tr>
+    <tr><td>卡片化</td><td>审批 / 任务 / 文件卡嵌入流</td><td>纯文本事件，操作分散</td></tr>
+    <tr><td>过程可见</td><td>流式输出 + 推理面板</td><td>read_logs + 终端页</td></tr>
+    <tr><td>全局</td><td>⌘K 搜索、深色主题</td><td>均无</td></tr>
+  </table>
+  <h3>5a · 聊天流主视图（大）</h3>
+  <ul>
+    <li>IM 三栏：左会话列表（未读徽标 + 摘要），中消息流 + @ 补全输入区，右部门花名册。</li>
+    <li>消息卡片化：任务派发 / 交接 / 简报 / 审批卡共用组件。</li>
+    <li>空办公室新手引导卡（接入 CLI、跑通第一条消息）。</li>
+  </ul>
+  <h3>5b · 过程可见性（中）</h3>
+  <ul>
+    <li>托管 runner 输出 SSE 流式推入会话，「成员正在工作」折叠面板。</li>
+    <li>花名册空闲 / 工作中 / 离线动效。</li>
+  </ul>
+  <h3>5c · 全局体验（中）</h3>
+  <ul>
+    <li>Ctrl+K 全局搜索（消息 / 任务 / 简报 / 知识 / 成员），SQLite FTS5。</li>
+    <li>深色主题；确定性 SVG 头像（DiceBear 风格本地生成）。</li>
+    <li>运行统计页：按回合统计托管次数 / 时长 / 成败率（不对标 token 计费）。</li>
+  </ul>
+  <p class="ref">5a / 5b / 5c 各自独立发版。</p>
+</section>
+
+<h2>发版六 <span class="tag p2">P2</span>记忆分层：滚动摘要</h2>
+<section class="card">
+  <div class="goal">message 只增不减、get_context 只取最近 N 条导致老信息实际丢失——按频道维护滚动摘要。</div>
+  <ul>
+    <li>消息超阈值触发压缩（托管 agent 或 <code>summarize_channel</code> 工具）。</li>
+    <li><code>get_context</code> 返回「频道摘要 + 最近消息」；摘要入库有版本，UI 可查看。</li>
+  </ul>
+  <p class="ref">放最后；UI 重构后收益更直观。体量：中。</p>
+</section>
+
+<h2>排期总表</h2>
+<section class="card">
+  <table>
+    <tr><th>发版</th><th>内容</th><th>优先级</th><th>migration</th><th>体量</th></tr>
+    <tr><td><strong>一</strong></td><td>前置修正 + 验收环 + 知识策展 + 僵尸清理</td><td>P0</td><td>11–12</td><td>小-中</td></tr>
+    <tr><td><strong>二</strong></td><td>runner 进程寿命管理</td><td>P0</td><td>—</td><td>小-中</td></tr>
+    <tr><td><strong>三</strong></td><td>plan_task 自动拆解</td><td>P1</td><td>14</td><td>中</td></tr>
+    <tr><td><strong>四</strong></td><td>审批卡</td><td>P1</td><td>15</td><td>中</td></tr>
+    <tr><td><strong>五</strong></td><td>UI 升级 5a → 5b → 5c</td><td>P2</td><td>—</td><td>大（分步）</td></tr>
+    <tr><td><strong>六</strong></td><td>滚动摘要</td><td>P2</td><td>待定</td><td>中</td></tr>
+  </table>
+  <p>发版一后启动 Playwright E2E 冒烟（注册 → 发消息 → 建任务 → 验收主链路）。每次发版：测试全绿 → <code>pnpm dist</code> → 提交推送。</p>
+</section>
+
+<h2>明确不做的事</h2>
+<section class="card">
+  <ul>
+    <li>不自建成员运行时 / 按成员绑模型——编排外部 CLI 是定位差异。</li>
+    <li>不照搬独立 harness 层——机制硬化进 store / office；规模上去后再评估抽层。</li>
+    <li>不做「私聊写回」——消息本就全量落库、对主管可见。</li>
+    <li>审批不做不可关闭的边界——默认自动通过、按需收紧。</li>
+    <li>不做 token 计费——统计维度用「回合」。</li>
+  </ul>
+</section>
+
+<h2>文档沿革</h2>
+<section class="card">
+  <table>
+    <tr><th>文档</th><th>状态</th></tr>
+    <tr><td><code>iteration-plan-2026-08.html</code></td><td>已被 v2 取代（初版 6 迭代）</td></tr>
+    <tr><td><code>iteration-plan-2026-08-final.html</code></td><td>已被 v2 取代（融合版 9 迭代；修正②夸大、1–5 合并过粗）</td></tr>
+    <tr><td><code>iteration-plan-2026-08-v2.html</code></td><td><strong>当前生效计划</strong></td></tr>
+  </table>
+</section>
+
+<footer>
+  AgentsOffice 迭代计划 v2 ｜ 2026-08-13 ｜ 随迭代交付滚动更新。
+</footer>
+
+</div>
+</body>
+</html>

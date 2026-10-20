@@ -7,7 +7,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { AGENT_KIND_LABELS, SUPERVISOR_NAME } from "@agent-office/protocol";
+import {
+  AGENT_KIND_LABELS,
+  DRIVE_CAPABILITY_LABELS,
+  DRIVE_MODE_LABELS,
+  SUPERVISOR_NAME,
+} from "@agent-office/protocol";
 import type {
   AgentCard,
   AgentMeta,
@@ -20,6 +25,8 @@ import type {
   RoleDossier,
 } from "@agent-office/protocol";
 import { api, type Health, type OfficeState, type TerminalPane } from "./api";
+import { CommandDesk } from "./CommandDesk";
+import { GatewayBoard, TeamBoard } from "./TeamBoard";
 import {
   buildMessageFeedback,
   selectWorkers,
@@ -519,8 +526,11 @@ function AgentBadge({
   roles,
   onMention,
   onChanged,
+  superiorName,
 }: {
   agent: AgentCard;
+  /** 编队上级工号（控制层），顶层成员为空 */
+  superiorName?: string;
   roles: OfficeRole[];
   groups: OfficeGroup[];
   onMention: (name: string) => void;
@@ -808,6 +818,13 @@ function AgentBadge({
           <span title="已完成任务数">完成 {agent.doneTasks ?? 0} 单</span>
         </div>
       )}
+      {agent.kind !== "user" && agent.kind !== "supervisor" && agent.drive && (
+        <div className="badge-stats" title="驱动能力 · 驱动模式（在「编队」视图调整）">
+          <span>{DRIVE_CAPABILITY_LABELS[agent.drive]}</span>
+          {agent.driveMode && agent.driveMode !== "auto" && <span>{DRIVE_MODE_LABELS[agent.driveMode]}</span>}
+          {superiorName && <span>上级 {superiorName}</span>}
+        </div>
+      )}
 
       <div className="badge-footer">
         <span className="badge-seen">
@@ -879,7 +896,9 @@ function AgentBadge({
 function NewAgentForm({ onDone, onOpenShell }: { onDone: () => void; onOpenShell: () => void }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<"codex" | "cursor" | "claude">("codex");
+  const [kind, setKind] = useState<
+    "codex" | "cursor" | "claude" | "kimi" | "qoder" | "kilo" | "deepseek" | "deepseek-code" | "dsh"
+  >("codex");
   const [form, setForm] = useState<"managed" | "terminal">("managed");
   const [workspace, setWorkspace] = useState("");
   const [model, setModel] = useState("");
@@ -895,7 +914,9 @@ function NewAgentForm({ onDone, onOpenShell }: { onDone: () => void; onOpenShell
     );
   }
 
-  const terminalForm = form === "terminal" && kind !== "cursor";
+  // 终端形态只支持本机交互 CLI；DeepSeek 两种工位是中枢托管的
+  const canTerminal = kind === "codex" || kind === "claude" || kind === "kimi";
+  const terminalForm = form === "terminal" && canTerminal;
 
   const submit = async () => {
     setBusy(true);
@@ -903,7 +924,7 @@ function NewAgentForm({ onDone, onOpenShell }: { onDone: () => void; onOpenShell
     try {
       if (terminalForm) {
         // 终端形态：在「本机终端」开一个交互式 CLI，会话经 hooks/notify 自动入驻办公室
-        const cli: "codex" | "claude" = kind === "claude" ? "claude" : "codex";
+        const cli = kind as "codex" | "claude" | "kimi";
         await api.shellTermCreate({
           shell: "powershell",
           command: cli,
@@ -951,8 +972,11 @@ function NewAgentForm({ onDone, onOpenShell }: { onDone: () => void; onOpenShell
         <option value="kimi">Kimi</option>
         <option value="qoder">Qoder</option>
         <option value="kilo">Kilo</option>
+        <option value="dsh">DeepSeek Harness（dsh headless，官方开源 Agent）</option>
+        <option value="deepseek">DeepSeek 文本工位（便宜，无工具）</option>
+        <option value="deepseek-code">DeepSeek 驱动的 Claude Code（经模型网关）</option>
       </select>
-      {kind !== "cursor" && (
+      {canTerminal && (
         <select value={form} onChange={(e) => setForm(e.target.value as any)} title="工位形态">
           <option value="managed">托管形态：后台自动执行，@消息即干活</option>
           <option value="terminal">终端形态：在「本机终端」开交互 CLI，可随时手动干预</option>
@@ -970,7 +994,7 @@ function NewAgentForm({ onDone, onOpenShell }: { onDone: () => void; onOpenShell
           onChange={(e) => setModel(e.target.value)}
         />
       )}
-      {kind !== "cursor" && !terminalForm && (
+      {kind !== "cursor" && kind !== "deepseek" && !terminalForm && (
         <select value={sandbox} onChange={(e) => setSandbox(e.target.value as any)}>
           <option value="read-only">只读沙箱（更安全）</option>
           <option value="workspace-write">可写工作区</option>
@@ -3334,8 +3358,8 @@ export function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [mentionPrefill, setMentionPrefill] = useState("");
   const [view, setView] = useState<
-    "office" | "pixel" | "live" | "terminal" | "shell" | "logs" | "kb" | "tasks"
-  >("office");
+    "command" | "office" | "pixel" | "live" | "team" | "terminal" | "shell" | "logs" | "kb" | "tasks" | "gateway"
+  >("command");
   const [channel, setChannel] = useState("hall");
   const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const [onboardOpen, setOnboardOpen] = useState(false);
@@ -3547,6 +3571,14 @@ export function App() {
         <nav className="view-tabs" role="tablist">
           <button
             role="tab"
+            aria-selected={view === "command"}
+            className={view === "command" ? "active" : ""}
+            onClick={() => setView("command")}
+          >
+            指挥台
+          </button>
+          <button
+            role="tab"
             aria-selected={view === "office"}
             className={view === "office" ? "active" : ""}
             onClick={() => setView("office")}
@@ -3568,6 +3600,14 @@ export function App() {
             onClick={() => setView("live")}
           >
             实时工作台
+          </button>
+          <button
+            role="tab"
+            aria-selected={view === "team"}
+            className={view === "team" ? "active" : ""}
+            onClick={() => setView("team")}
+          >
+            编队
           </button>
           <button
             role="tab"
@@ -3609,6 +3649,14 @@ export function App() {
           >
             知识库
           </button>
+          <button
+            role="tab"
+            aria-selected={view === "gateway"}
+            className={view === "gateway" ? "active" : ""}
+            onClick={() => setView("gateway")}
+          >
+            模型网关
+          </button>
         </nav>
         <div className="topbar-right">
           <div className="health" aria-label="系统状态">
@@ -3643,7 +3691,11 @@ export function App() {
 
       {syncError && <div className="connection-banner" role="status">{syncError}</div>}
 
-      {view === "pixel" ? (
+      {view === "command" ? (
+        <main className="live-main">
+          <CommandDesk state={state} onChanged={refresh} />
+        </main>
+      ) : view === "pixel" ? (
         <main className="pixel-main">
           <Suspense fallback={<div className="view-loading">正在打开像素办公室…</div>}>
             <PixelOffice state={state} onChanged={refresh} />
@@ -3652,6 +3704,14 @@ export function App() {
       ) : view === "live" ? (
         <main className="live-main">
           <LiveBoard state={state} />
+        </main>
+      ) : view === "team" ? (
+        <main className="live-main">
+          <TeamBoard agents={state.agents} onChanged={refresh} />
+        </main>
+      ) : view === "gateway" ? (
+        <main className="live-main">
+          <GatewayBoard refreshKey={state.events.length} />
         </main>
       ) : view === "tasks" ? (
         <main className="tasks-main">
@@ -3756,6 +3816,11 @@ export function App() {
                             roles={state.roles ?? []}
                             onMention={(name) => setMentionPrefill(`@${name}`)}
                             onChanged={refresh}
+                            superiorName={
+                              agent.parentId
+                                ? state.agents.find((x) => x.id === agent.parentId)?.name
+                                : undefined
+                            }
                           />
                         ))}
                     </div>

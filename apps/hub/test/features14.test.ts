@@ -180,6 +180,30 @@ describe("发版一：僵尸员工清理与离职档案", () => {
     expect(office.store.getAgentById(agent.id)!.status).toBe("online");
   });
 
+  it("已归档员工不会被闲置清扫打回 offline，反复清扫不再写 archive 事件", () => {
+    const office = makeOffice();
+    const agent = office.store.registerAgent({ name: "codex-僵尸", kind: "codex-cli" });
+    office.store.setAgentStatusQuiet(agent.id, "offline");
+    office.store.db
+      .prepare("UPDATE agents SET last_seen_at = ? WHERE id = ?")
+      .run(Date.now() - 100 * 60 * 60_000, agent.id);
+    expect(office.archiveStaleAgents(72 * 60 * 60_000)).toBe(1);
+    const countArchiveEvents = () =>
+      (
+        office.store.db
+          .prepare("SELECT COUNT(*) AS cnt FROM events WHERE type = 'archive'")
+          .get() as { cnt: number }
+      ).cnt;
+    expect(countArchiveEvents()).toBe(1);
+    // 模拟 index.ts 的每分钟清扫循环
+    for (let i = 0; i < 5; i++) {
+      office.sweepIdleSessions(30 * 60_000);
+      office.archiveStaleAgents(72 * 60 * 60_000);
+    }
+    expect(office.store.getAgentById(agent.id)!.status).toBe("archived");
+    expect(countArchiveEvents()).toBe(1);
+  });
+
   it("名下仍有未完成任务时不归档", () => {
     const office = makeOffice();
     const agent = office.store.registerAgent({ name: "codex-忙", kind: "codex-cli" });

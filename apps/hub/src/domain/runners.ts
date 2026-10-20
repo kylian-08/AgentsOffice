@@ -1,8 +1,12 @@
 import { buildManagedPrompt, type AgentCard } from "@agent-office/protocol";
 import type { OfficeConfig } from "../config.js";
 import { runCli, sha1, truncate } from "../util.js";
+import { chat, estimateCost, type ChatMessage } from "./deepseek.js";
+import { runDshTurn } from "./dsh.js";
+import { AGENT_HEADER } from "./gateway.js";
 import type { OfficeService } from "./office.js";
 import type { TermLineKind } from "./terminal.js";
+import { runVerify, type VerifySpec } from "./verify.js";
 
 export interface TurnResult {
   text: string;
@@ -76,7 +80,7 @@ export class RunQueue {
  * 沙箱改用 -c sandbox_mode=... 传入；工作目录沿用会话记录。
  */
 export function buildCodexExecArgs(
-  meta: { threadId?: string; sandbox?: string },
+  meta: { threadId?: string; sandbox?: string; modelChoice?: string },
   workspace: string | null,
   images: string[] = [],
 ): string[] {
@@ -91,6 +95,8 @@ export function buildCodexExecArgs(
     args.push("--sandbox", sandbox);
     if (workspace) args.push("-C", workspace);
   }
+  // 用 -c 覆盖模型：exec 与 resume 都接受
+  if (meta.modelChoice) args.push("-c", `model=${meta.modelChoice}`);
   // 附图作为真视觉输入（exec 与 resume 都支持 -i）
   for (const img of images) args.push("-i", img);
   args.push("-");
@@ -205,17 +211,44 @@ export async function runCodexTurn(
   };
 }
 
+/**
+ * DeepSeek 驱动的 Claude Code：ANTHROPIC_BASE_URL 指向中枢模型网关（网关再转 DeepSeek 并记账）。
+ * 清掉官方 API Key，避免 Claude Code 绕过网关走官方计费。
+ */
+export function deepseekClaudeEnv(
+  agent: AgentCard,
+  gateway: { baseUrl: string; token: string },
+  model: string,
+): Record<string, string> {
+  return {
+    ANTHROPIC_BASE_URL: gateway.baseUrl,
+    ANTHROPIC_AUTH_TOKEN: gateway.token,
+    ANTHROPIC_API_KEY: "",
+    ANTHROPIC_MODEL: model,
+    ANTHROPIC_SMALL_FAST_MODEL: model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+    ANTHROPIC_CUSTOM_HEADERS: `${AGENT_HEADER}: ${agent.id}`,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+  };
+}
+
 /** 托管 Claude：claude -p --output-format stream-json，流式行喂终端，session_id 存 meta 续聊 */
 export async function runClaudeTurn(
   agent: AgentCard,
   prompt: string,
   config: OfficeConfig,
   io: TurnIO = NOOP_IO,
+  env?: Record<string, string>,
 ): Promise<TurnResult> {
-  const meta = agent.meta as { sessionId?: string; sandbox?: string };
+  const meta = agent.meta as { sessionId?: string; sandbox?: string; modelChoice?: string };
   const args = ["-p", "--output-format", "stream-json", "--verbose"];
   if (meta.sessionId) args.push("--resume", meta.sessionId);
   if (meta.sandbox === "workspace-write") args.push("--permission-mode", "acceptEdits");
+  // 办公室自己的协作工具（派生/派活/汇报）放行，否则 -p 模式下 MCP 调用会被权限拦下
+  args.push("--allowedTools", "mcp__agent-office");
+  if (meta.modelChoice) args.push("--model", meta.modelChoice);
 
   let finalText = "";
   let sessionId: string | undefined;
@@ -226,6 +259,7 @@ export async function runClaudeTurn(
     timeoutMs: config.codexTurnTimeoutMs,
     stdinData: prompt,
     registerKill: io.registerKill,
+    env,
     onLine: (line) => {
       let event: any;
       try {
@@ -238,7 +272,9 @@ export async function runClaudeTurn(
           sessionId = event.session_id;
           io.meta?.({ sessionId });
         }
-        if (typeof event.model === "string") model = event.model;
+        // 经模型网关时 CLI 自报的是官方模型名（用户 settings 可能覆盖 env），实际由网关改写成 DeepSeek
+        if (env?.ANTHROPIC_MODEL) model = `${env.ANTHROPIC_MODEL}（经模型网关）`;
+        else if (typeof event.model === "string") model = event.model;
         io.term(`会话就绪${model ? `（${model}）` : ""}`, "info");
         return;
       }
@@ -485,6 +521,80 @@ export function runKiloTurn(
   });
 }
 
+/**
+ * 托管 DeepSeek（纯文本工位）：chat/completions，没有工具、不碰文件。
+ * 适合批量摘要、翻译、抽取、写文案；多轮上下文取自该工位最近的对话历史。
+ */
+export async function runDeepSeekTurn(
+  agent: AgentCard,
+  prompt: string,
+  config: OfficeConfig,
+  office: Pick<OfficeService, "store">,
+  io: TurnIO = NOOP_IO,
+): Promise<TurnResult> {
+  const ds = config.deepseek;
+  if (!ds) throw new Error("DeepSeek 未配置");
+  const history = office.store
+    .listHistory(agent.id, { limit: 40 })
+    .filter((h) => h.kind === "prompt" || h.kind === "final")
+    .slice(-12);
+  const messages: ChatMessage[] = [
+    {
+      role: "system",
+      content:
+        "你是协作办公室里的 DeepSeek 文本工位：没有工具、不能执行命令、看不到文件，只处理消息里给你的文本。输出直接给结果，不要寒暄。",
+    },
+    ...history.map((h) => ({
+      role: (h.kind === "prompt" ? "user" : "assistant") as ChatMessage["role"],
+      content: truncate(h.text, 4000),
+    })),
+    { role: "user", content: prompt },
+  ];
+  io.term(`调用 ${ds.model}…`, "info");
+  const started = Date.now();
+  try {
+    const r = await chat(ds, messages);
+    const cost = estimateCost(r.usage);
+    office.store.insertLlmCall({
+      agentId: agent.id,
+      channel: "worker",
+      provider: "deepseek",
+      model: ds.model,
+      label: null,
+      batch: null,
+      status: "ok",
+      inputTokens: r.usage.in,
+      outputTokens: r.usage.out,
+      cacheHitTokens: r.usage.hit,
+      costUsd: cost,
+      ms: Date.now() - started,
+      error: null,
+    });
+    // 回复经终端流（io.term）落历史；提示词这里补记，作为下一轮的多轮上下文。
+    // token 已由网关流水累计，不再返回 usage，避免重复计数
+    office.store.appendHistory(agent.id, "prompt", truncate(prompt, 4000));
+    io.term(r.text, "final");
+    return { text: r.text || "(无输出)" };
+  } catch (error) {
+    office.store.insertLlmCall({
+      agentId: agent.id,
+      channel: "worker",
+      provider: "deepseek",
+      model: ds.model,
+      label: null,
+      batch: null,
+      status: "error",
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheHitTokens: 0,
+      costUsd: 0,
+      ms: Date.now() - started,
+      error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+    });
+    throw error;
+  }
+}
+
 /** 托管 runner 按 kind 前缀路由（可注入替身；直连输入也能命中） */
 export type ManagedRunnerKey =
   | "codex-managed"
@@ -492,18 +602,52 @@ export type ManagedRunnerKey =
   | "claude-managed"
   | "kimi-managed"
   | "qoder-managed"
-  | "kilo-managed";
+  | "kilo-managed"
+  | "deepseek-managed"
+  | "dsh-managed";
 
 export function resolveRunnerForKind(
   kind: string,
   config: OfficeConfig,
   runners?: Partial<Record<ManagedRunnerKey, TurnRunner>>,
+  office?: OfficeService,
 ): TurnRunner {
   if (kind.startsWith("codex")) {
     return runners?.["codex-managed"] ?? ((a, p, io, imgs) => runCodexTurn(a, p, config, io, imgs));
   }
   if (kind.startsWith("claude")) {
-    return runners?.["claude-managed"] ?? ((a, p, io) => runClaudeTurn(a, p, config, io));
+    return (
+      runners?.["claude-managed"] ??
+      ((a, p, io) => {
+        const provider = (a.meta as { provider?: string }).provider;
+        if (provider !== "deepseek") return runClaudeTurn(a, p, config, io);
+        if (!office?.gateway) throw new Error("模型网关未就绪，无法运行 DeepSeek 驱动的 Claude 工位");
+        if (!config.deepseek?.apiKey) throw new Error("未配置 DeepSeek API Key，无法运行 DeepSeek 驱动的 Claude 工位");
+        const model = config.deepseek.anthropicModel || config.deepseek.model;
+        // token 由网关流水按实际转发累计，丢掉 CLI 自报的 usage，避免重复计数
+        return runClaudeTurn(a, p, config, io, deepseekClaudeEnv(a, office.gateway, model)).then(
+          (r) => ({ ...r, usage: undefined }),
+        );
+      })
+    );
+  }
+  if (kind.startsWith("deepseek")) {
+    return (
+      runners?.["deepseek-managed"] ??
+      ((a, p, io) => {
+        if (!office) throw new Error("DeepSeek 工位需要办公室上下文");
+        return runDeepSeekTurn(a, p, config, office, io);
+      })
+    );
+  }
+  if (kind.startsWith("dsh")) {
+    return (
+      runners?.["dsh-managed"] ??
+      ((a, p, io) => {
+        if (!office) throw new Error("DSH 工位需要办公室上下文");
+        return runDshTurn(a, p, config, office.store, io ?? NOOP_IO);
+      })
+    );
   }
   if (kind.startsWith("kimi")) {
     return runners?.["kimi-managed"] ?? ((a, p, io) => runKimiTurn(a, p, config, io));
@@ -530,9 +674,10 @@ export function createManagedDispatcher(
   const gate = new Semaphore(Math.max(1, config.maxConcurrentRuns ?? 3));
   const lastErrors = new Map<string, string>();
   // 直连输入也会打到 codex-cli / claude-cli（凭 threadId/sessionId 续聊），按前缀路由
-  const resolveRunner = (kind: string): TurnRunner => resolveRunnerForKind(kind, config, runners);
+  const resolveRunner = (kind: string): TurnRunner =>
+    resolveRunnerForKind(kind, config, runners, office);
 
-  return (
+  const dispatch = (
     agent: AgentCard,
     message: {
       fromName: string;
@@ -544,128 +689,218 @@ export function createManagedDispatcher(
       handoffId?: string;
     },
   ) => {
+    office.trackInflight(agent.id, 1);
     void queue.enqueue(agent.id, async () => {
-      const { store } = office;
-      // 先过全局并发闸门，再真正开跑
-      const release = await gate.acquire();
-      if (message.handoffId) {
-        store.updateTaskHandoff(message.handoffId, { status: "running", error: null });
-      }
-      store.setAgentStatus(agent.id, "busy");
-      office.setActivity(
-        agent.id,
-        `执行 ${message.fromName} 的${message.raw ? "终端直连输入" : "请求"}：${truncate(message.text.replaceAll(/\s+/g, " "), 80)}`,
-      );
-      office.event({
-        type: "run",
-        agentId: agent.id,
-        text: message.raw ? "收到终端直连输入，开始执行" : "收到 @消息，开始执行",
-      });
-      const imagePaths = office.resolveImagePaths(message.images);
-      office.terminals.push(
-        agent.id,
-        `${
-          message.raw
-            ? `❯ ${truncate(message.text.replaceAll(/\s+/g, " "), 500)}`
-            : `→ ${message.fromName}：${truncate(message.text.replaceAll(/\s+/g, " "), 200)}`
-        }${imagePaths.length > 0 ? `（附图 ${imagePaths.length} 张）` : ""}`,
-        "cmd",
-      );
-      // 直连输入原样透传（精细化调整）；@消息才包装办公室提示词模板
-      const prompt = message.raw
-        ? imagePaths.length > 0
-          ? `${message.text}\n\n[附图，本地文件，请先用图片查看工具（Read / view_image）打开]\n${imagePaths.join("\n")}`
-          : message.text
-        : buildManagedPrompt({
-            agentName: agent.name,
-            senderName: message.fromName,
-            text: message.text,
-            imagePaths,
-            // 在岗者自动继承职位档案（笔记/历任简报/岗位定向消息）；取最新卡片防排队期间任免变化
-            roleDossier:
-              office.agentRoleDossier(store.getAgentById(agent.id) ?? agent) ?? undefined,
-            contextBriefs: store.listBriefs(5).map((b) => ({
-              agentName: b.agentName,
-              title: b.title,
-              result: b.result,
-            })),
-          });
-      const io: TurnIO = {
-        term: (text, kind) => office.terminals.push(agent.id, text, kind),
-        registerKill: (kill) => office.registerRunKill(agent.id, kill),
-        meta: (patch) => store.updateAgentMeta(agent.id, patch),
-      };
       try {
-        const runner = resolveRunner(agent.kind);
-        const result = await runner(agent, prompt, io, imagePaths);
-        if (result.meta && Object.keys(result.meta).length > 0) {
-          store.updateAgentMeta(agent.id, result.meta);
-        }
-        if (result.usage) store.addTokens(agent.id, result.usage);
-        if (message.raw) {
-          // 直连输入：结果回传到群里给老板看，但不发简报（属于精细调整，不算正式产出）
-          office.postReply(agent.id, `【直连回复】${result.text}`, null, message.channel);
-          store.setAgentStatus(agent.id, "online");
-          office.setActivity(agent.id, null);
-          lastErrors.delete(agent.id);
-          office.terminals.push(
-            agent.id,
-            `✓ 直连执行完成${result.usage ? `（${result.usage.toLocaleString()} tokens）` : ""}`,
-            "info",
-          );
-          office.event({ type: "run", agentId: agent.id, text: "终端直连输入执行完成，结果已回传" });
-          return;
-        }
-        store.markDeliveriesRead(agent.id);
-        // 回复以群消息形式进入动态流（不再触发 @ 路由，落回来源频道），同时留档简报墙
-        office.postReply(agent.id, result.text, message.taskId ?? null, message.channel);
-        office.publishBrief({
+        await runOne(agent, message);
+      } finally {
+        office.trackInflight(agent.id, -1);
+      }
+    });
+  };
+  return dispatch;
+
+  /**
+   * 验收关卡：设了 meta.verify 的工位每轮结束在工作区跑验收命令。
+   * 通过 → 返回附在汇报末尾的结论；失败且还有返工次数 → 自动打回（返回 null，本轮不汇报）；
+   * 次数用完 → 带失败输出照常汇报，交上级定夺。
+   */
+  async function verifyGate(
+    agent: AgentCard,
+    message: { taskId?: string | null; channel?: string },
+    io: TurnIO,
+  ): Promise<string | null> {
+    const meta = agent.meta as { verify?: VerifySpec; verifyAttempts?: number };
+    const spec = meta.verify;
+    if (!spec) return "";
+    if (!agent.workspace) {
+      io.term("⚖ 未设置工作目录，跳过验收", "info");
+      return "";
+    }
+    office.setActivity(agent.id, `验收中：${truncate(spec.command, 60)}`);
+    io.term(`⚖ 验收：${spec.command}`, "info");
+    const v = await runVerify(spec, agent.workspace);
+    const attempts = meta.verifyAttempts ?? 0;
+    office.store.updateAgentMeta(agent.id, {
+      lastVerify: { ok: v.ok, command: spec.command, at: Date.now(), code: v.code, tail: v.tail },
+    });
+    if (v.ok) {
+      office.store.updateAgentMeta(agent.id, { verifyAttempts: 0 });
+      io.term(`✓ 验收通过（${(v.ms / 1000).toFixed(1)}s）`, "info");
+      return `\n\n✓ 验收通过：\`${spec.command}\``;
+    }
+    const retries = spec.retries ?? 2;
+    if (attempts < retries) {
+      office.store.updateAgentMeta(agent.id, { verifyAttempts: attempts + 1 });
+      io.term(`✗ 验收未通过（退出码 ${v.code ?? "无"}），自动打回返工 ${attempts + 1}/${retries}`, "error");
+      office.event({ type: "verify", agentId: agent.id, text: `验收未通过，自动打回返工 ${attempts + 1}/${retries}` });
+      dispatch(agent, {
+        fromName: "验收关卡",
+        text: [
+          `验收命令 \`${spec.command}\` 未通过（退出码 ${v.code ?? "无"}）。请定位并修复，修好后再结束本轮。`,
+          "输出末尾：",
+          v.tail || "（无输出）",
+        ].join("\n"),
+        taskId: message.taskId,
+        channel: message.channel,
+      });
+      return null;
+    }
+    office.store.updateAgentMeta(agent.id, { verifyAttempts: 0 });
+    io.term(`✗ 验收仍未通过，已自动返工 ${attempts} 次，交上级定夺`, "error");
+    office.event({ type: "verify", agentId: agent.id, text: `验收未通过（已返工 ${attempts} 次），已交上级` });
+    return `\n\n✗ 验收未通过（已自动返工 ${attempts} 次）：\`${spec.command}\` 退出码 ${v.code ?? "无"}\n${truncate(v.tail, 1500)}`;
+  }
+
+  async function runOne(
+    agent: AgentCard,
+    message: {
+      fromName: string;
+      text: string;
+      taskId?: string | null;
+      raw?: boolean;
+      channel?: string;
+      images?: string[];
+      handoffId?: string;
+    },
+  ): Promise<void> {
+    const { store } = office;
+    // 先过全局并发闸门，再真正开跑
+    const release = await gate.acquire();
+    if (message.handoffId) {
+      store.updateTaskHandoff(message.handoffId, { status: "running", error: null });
+    }
+    store.setAgentStatus(agent.id, "busy");
+    office.setActivity(
+      agent.id,
+      `执行 ${message.fromName} 的${message.raw ? "终端直连输入" : "请求"}：${truncate(message.text.replaceAll(/\s+/g, " "), 80)}`,
+    );
+    office.event({
+      type: "run",
+      agentId: agent.id,
+      text: message.raw ? "收到终端直连输入，开始执行" : "收到 @消息，开始执行",
+    });
+    const imagePaths = office.resolveImagePaths(message.images);
+    office.terminals.push(
+      agent.id,
+      `${
+        message.raw
+          ? `❯ ${truncate(message.text.replaceAll(/\s+/g, " "), 500)}`
+          : `→ ${message.fromName}：${truncate(message.text.replaceAll(/\s+/g, " "), 200)}`
+      }${imagePaths.length > 0 ? `（附图 ${imagePaths.length} 张）` : ""}`,
+      "cmd",
+    );
+    // 直连输入原样透传（精细化调整）；@消息才包装办公室提示词模板
+    const prompt = message.raw
+      ? imagePaths.length > 0
+        ? `${message.text}\n\n[附图，本地文件，请先用图片查看工具（Read / view_image）打开]\n${imagePaths.join("\n")}`
+        : message.text
+      : buildManagedPrompt({
           agentName: agent.name,
-          kind: "auto",
-          source: agent.kind,
-          brief: {
-            title: `回复 ${message.fromName}：${truncate(message.text.replaceAll(/\s+/g, " "), 40)}`,
-            result: result.text,
-            task_id: message.taskId ?? undefined,
-          },
-          idempotencyKey: `run:${agent.id}:${sha1(message.text + message.fromName)}:${Date.now()}`,
+          senderName: message.fromName,
+          text: message.text,
+          imagePaths,
+          // 在岗者自动继承职位档案（笔记/历任简报/岗位定向消息）；取最新卡片防排队期间任免变化
+          roleDossier:
+            office.agentRoleDossier(store.getAgentById(agent.id) ?? agent) ?? undefined,
+          instructions: (agent.meta as { instructions?: string }).instructions ?? null,
+          superiorName: agent.parentId
+            ? (store.getAgentById(agent.parentId)?.name ?? null)
+            : null,
+          contextBriefs: store.listBriefs(5).map((b) => ({
+            agentName: b.agentName,
+            title: b.title,
+            result: b.result,
+          })),
         });
+    const io: TurnIO = {
+      term: (text, kind) => office.terminals.push(agent.id, text, kind),
+      registerKill: (kill) => office.registerRunKill(agent.id, kill),
+      meta: (patch) => store.updateAgentMeta(agent.id, patch),
+    };
+    // 换模型接管后的第一轮：把整理好的历史对话垫在最前面（取最新卡片，排队期间可能刚接管）
+    // 运行时也按最新卡片取：接管会改 kind 与会话凭证
+    const current = store.getAgentById(agent.id) ?? agent;
+    const takeover = (current.meta as { takeoverContext?: string }).takeoverContext;
+    try {
+      const runner = resolveRunner(current.kind);
+      const result = await runner(current, takeover ? `${takeover}\n\n${prompt}` : prompt, io, imagePaths);
+      if (takeover) store.updateAgentMeta(agent.id, { takeoverContext: undefined });
+      if (result.meta && Object.keys(result.meta).length > 0) {
+        store.updateAgentMeta(agent.id, result.meta);
+      }
+      if (result.usage) store.addTokens(agent.id, result.usage);
+      if (message.raw) {
+        // 直连输入：结果回传到群里给老板看，但不发简报（属于精细调整，不算正式产出）
+        office.postReply(agent.id, `【直连回复】${result.text}`, null, message.channel);
         store.setAgentStatus(agent.id, "online");
         office.setActivity(agent.id, null);
         lastErrors.delete(agent.id);
         office.terminals.push(
           agent.id,
-          `✓ 执行完成${result.usage ? `（${result.usage.toLocaleString()} tokens）` : ""}`,
+          `✓ 直连执行完成${result.usage ? `（${result.usage.toLocaleString()} tokens）` : ""}`,
           "info",
         );
-        office.event({ type: "run", agentId: agent.id, text: "执行完成，已回复并发布简报" });
-        if (message.handoffId) {
-          store.updateTaskHandoff(message.handoffId, { status: "accepted", error: null });
-          // 交接落定：任务推进到 review 等待验收方确认（接任者完成的是阶段产出）
-          office.advanceTaskToReview(message.taskId, agent.name);
-        }
-      } catch (error) {
-        // 失败也要清收件箱，否则未读数只增不减（直连输入没有投递记录，跳过）
-        if (!message.raw) store.markDeliveriesRead(agent.id);
+        office.event({ type: "run", agentId: agent.id, text: "终端直连输入执行完成，结果已回传" });
+        return;
+      }
+      store.markDeliveriesRead(agent.id);
+      const verdict = await verifyGate(store.getAgentById(agent.id) ?? current, message, io);
+      if (verdict === null) {
+        // 已打回返工：本轮不回复、不汇报，返工回合已排队（在途计数不归零，wait_agents 继续等）
         store.setAgentStatus(agent.id, "online");
         office.setActivity(agent.id, null);
-        const raw = error instanceof Error ? error.message : String(error);
-        const brief = truncate(raw.replaceAll(/\s+/g, " ").trim(), 160);
-        const repeated = lastErrors.get(agent.id) === brief;
-        lastErrors.set(agent.id, brief);
-        if (message.handoffId) {
-          store.updateTaskHandoff(message.handoffId, { status: "failed", error: brief });
-        }
-        office.terminals.push(agent.id, `✗ ${brief}`, "error");
-        office.event({
-          type: "run-error",
-          agentId: agent.id,
-          text: repeated ? "执行失败（与上次相同的错误，详情见前文）" : `执行失败：${brief}`,
-        });
-      } finally {
-        office.clearRunKill(agent.id);
-        release();
+        return;
       }
-    });
-  };
+      const replyText = result.text + verdict;
+      // 回复以群消息形式进入动态流（不再触发 @ 路由，落回来源频道），同时留档简报墙
+      office.postReply(agent.id, replyText, message.taskId ?? null, message.channel);
+      office.publishBrief({
+        agentName: agent.name,
+        kind: "auto",
+        source: agent.kind,
+        brief: {
+          title: `回复 ${message.fromName}：${truncate(message.text.replaceAll(/\s+/g, " "), 40)}`,
+          result: replyText,
+          task_id: message.taskId ?? undefined,
+        },
+        idempotencyKey: `run:${agent.id}:${sha1(message.text + message.fromName)}:${Date.now()}`,
+      });
+      store.setAgentStatus(agent.id, "online");
+      office.setActivity(agent.id, null);
+      lastErrors.delete(agent.id);
+      office.terminals.push(
+        agent.id,
+        `✓ 执行完成${result.usage ? `（${result.usage.toLocaleString()} tokens）` : ""}`,
+        "info",
+      );
+      office.event({ type: "run", agentId: agent.id, text: "执行完成，已回复并发布简报" });
+      if (message.handoffId) {
+        store.updateTaskHandoff(message.handoffId, { status: "accepted", error: null });
+        // 交接落定：任务推进到 review 等待验收方确认（接任者完成的是阶段产出）
+        office.advanceTaskToReview(message.taskId, agent.name);
+      }
+    } catch (error) {
+      // 失败也要清收件箱，否则未读数只增不减（直连输入没有投递记录，跳过）
+      if (!message.raw) store.markDeliveriesRead(agent.id);
+      store.setAgentStatus(agent.id, "online");
+      office.setActivity(agent.id, null);
+      const raw = error instanceof Error ? error.message : String(error);
+      const brief = truncate(raw.replaceAll(/\s+/g, " ").trim(), 160);
+      const repeated = lastErrors.get(agent.id) === brief;
+      lastErrors.set(agent.id, brief);
+      if (message.handoffId) {
+        store.updateTaskHandoff(message.handoffId, { status: "failed", error: brief });
+      }
+      office.terminals.push(agent.id, `✗ ${brief}`, "error");
+      office.event({
+        type: "run-error",
+        agentId: agent.id,
+        text: repeated ? "执行失败（与上次相同的错误，详情见前文）" : `执行失败：${brief}`,
+      });
+    } finally {
+      office.clearRunKill(agent.id);
+      release();
+    }
+  }
 }

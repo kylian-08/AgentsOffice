@@ -39,17 +39,28 @@ export function runCli(
     onLine?: (line: string) => void;
     /** 注册终止函数，调用方可随时杀掉整个进程树 */
     registerKill?: (kill: () => void) => void;
+    /** 追加/覆盖的环境变量（值为空串表示清除该变量） */
+    env?: Record<string, string>;
   } = {},
 ): Promise<CliResult> {
   return new Promise((resolve) => {
     const isWindows = process.platform === "win32";
+    let env: NodeJS.ProcessEnv | undefined;
+    if (opts.env) {
+      env = { ...process.env };
+      for (const [k, v] of Object.entries(opts.env)) {
+        if (v === "") delete env[k];
+        else env[k] = v;
+      }
+    }
     const child = isWindows
       ? spawn([command, ...args.map(quoteForShell)].join(" "), {
           cwd: opts.cwd,
           shell: true,
           windowsHide: true,
+          env,
         })
-      : spawn(command, args, { cwd: opts.cwd });
+      : spawn(command, args, { cwd: opts.cwd, env });
 
     let stdout = "";
     let stderr = "";

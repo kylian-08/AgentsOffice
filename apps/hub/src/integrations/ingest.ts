@@ -65,7 +65,7 @@ export function handleCursorHook(
     case "beforeSubmitPrompt": {
       office.store.setAgentStatus(agent.id, "busy");
       const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-      const excerpt = truncate(prompt.replaceAll(/\s+/g, " "), 120);
+      const excerpt = promptExcerpt(prompt);
       office.setActivity(agent.id, `处理指令：${excerpt}`);
       office.event({ type: "prompt", agentId: agent.id, text: `收到新指令：${excerpt}` });
       // 会话内部的提问全文同步进办公室（对话历史 + 日志流）
@@ -194,7 +194,7 @@ export function handleClaudeHook(
     case "UserPromptSubmit": {
       office.store.setAgentStatus(agent.id, "busy");
       const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-      const excerpt = truncate(prompt.replaceAll(/\s+/g, " "), 120);
+      const excerpt = promptExcerpt(prompt);
       office.setActivity(agent.id, `处理指令：${excerpt}`);
       office.event({ type: "prompt", agentId: agent.id, text: `收到新指令：${excerpt}` });
       office.recordHistory(agent.id, "prompt", prompt);
@@ -282,7 +282,7 @@ export function handleZcodeHook(
     case "UserPromptSubmit": {
       office.store.setAgentStatus(agent.id, "busy");
       const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-      const excerpt = truncate(prompt.replaceAll(/\s+/g, " "), 120);
+      const excerpt = promptExcerpt(prompt);
       office.setActivity(agent.id, `处理指令：${excerpt}`);
       office.event({ type: "prompt", agentId: agent.id, text: `收到新指令：${excerpt}` });
       office.recordHistory(agent.id, "prompt", prompt);
@@ -407,6 +407,11 @@ export function handleOpenCodeHook(
  * SessionStart（注入协作约定）/ UserPromptSubmit / PreToolUse / Stop（transcript 兜底简报）/ SessionEnd。
  * 会话按 session_id 登记为 <prefix>-xxxxxx。
  */
+/** 活动栏摘要：去掉 Claude Code 给粘贴内容加的 <pasted_content> 包装（终端驱动注入走粘贴） */
+function promptExcerpt(prompt: string): string {
+  return truncate(prompt.replaceAll(/<\/?pasted_content[^>]*>/g, "").replaceAll(/\s+/g, " ").trim(), 120);
+}
+
 function handlePascalEventHook(
   office: OfficeService,
   payload: Record<string, any>,
@@ -452,7 +457,7 @@ function handlePascalEventHook(
     case "UserPromptSubmit": {
       office.store.setAgentStatus(agent.id, "busy");
       const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-      const excerpt = truncate(prompt.replaceAll(/\s+/g, " "), 120);
+      const excerpt = promptExcerpt(prompt);
       office.setActivity(agent.id, `处理指令：${excerpt}`);
       office.event({ type: "prompt", agentId: agent.id, text: `收到新指令：${excerpt}` });
       office.recordHistory(agent.id, "prompt", prompt);

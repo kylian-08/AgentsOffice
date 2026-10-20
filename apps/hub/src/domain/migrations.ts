@@ -203,6 +203,49 @@ export const MIGRATIONS: Migration[] = [
       db.exec("ALTER TABLE kb_docs ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
     },
   },
+  {
+    version: 13,
+    name: "agents.parent_id/drive_mode 指挥层级与驱动模式",
+    detect: (db) =>
+      hasColumn(db, "agents", "parent_id") &&
+      hasColumn(db, "agents", "drive_mode") &&
+      hasIndex(db, "idx_agents_parent"),
+    up: (db) => {
+      if (!hasColumn(db, "agents", "parent_id")) {
+        db.exec("ALTER TABLE agents ADD COLUMN parent_id TEXT");
+      }
+      if (!hasColumn(db, "agents", "drive_mode")) {
+        db.exec("ALTER TABLE agents ADD COLUMN drive_mode TEXT NOT NULL DEFAULT 'auto'");
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS idx_agents_parent ON agents(parent_id)");
+    },
+  },
+  {
+    version: 14,
+    name: "llm_calls 模型网关调用流水",
+    detect: (db) => hasTable(db, "llm_calls") && hasIndex(db, "idx_llm_calls_at"),
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS llm_calls(
+        id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL,
+        agent_id TEXT,
+        channel TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        label TEXT,
+        batch TEXT,
+        status TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        ms INTEGER NOT NULL DEFAULT 0,
+        error TEXT
+      );`);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_llm_calls_at ON llm_calls(at DESC)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_llm_calls_agent ON llm_calls(agent_id, at DESC)");
+    },
+  },
 ];
 
 function recordApplied(db: DatabaseSync, migration: Migration): void {

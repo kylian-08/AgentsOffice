@@ -21,7 +21,7 @@ describe("版本化数据库迁移", () => {
     db.exec(SCHEMA);
     const count = applyMigrations(db);
     expect(count).toBe(MIGRATIONS.length);
-    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     expect(columns(db, "messages")).toEqual(
       expect.arrayContaining(["from_name", "channel", "images"]),
     );
@@ -35,6 +35,24 @@ describe("版本化数据库迁移", () => {
     );
     expect(columns(db, "tasks")).toContain("acceptance_criteria");
     expect(columns(db, "kb_docs")).toContain("status");
+    expect(columns(db, "agents")).toEqual(expect.arrayContaining(["parent_id", "drive_mode"]));
+    expect(columns(db, "llm_calls")).toEqual(
+      expect.arrayContaining(["agent_id", "channel", "model", "input_tokens", "cost_usd"]),
+    );
+    db.close();
+  });
+
+  it("v13：老员工默认 drive_mode=auto、无上级", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(SCHEMA);
+    db.exec(
+      "INSERT INTO agents(id, name, kind, status, created_at) VALUES ('a1','老员工','claude-cli','online',1);",
+    );
+    applyMigrations(db);
+    expect(db.prepare("SELECT parent_id, drive_mode FROM agents WHERE id = 'a1'").get()).toEqual({
+      parent_id: null,
+      drive_mode: "auto",
+    });
     db.close();
   });
 
@@ -75,7 +93,7 @@ describe("版本化数据库迁移", () => {
 
     const count = applyMigrations(db);
     expect(count).toBe(MIGRATIONS.length);
-    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     // 缺失列补上
     expect(columns(db, "messages")).toContain("images");
     expect(columns(db, "briefs")).toContain("role_id");
@@ -121,7 +139,7 @@ describe("版本化数据库迁移", () => {
     db.exec(SCHEMA);
     expect(applyMigrations(db)).toBe(MIGRATIONS.length);
     expect(applyMigrations(db)).toBe(0);
-    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     db.close();
   });
 
@@ -140,10 +158,10 @@ describe("版本化数据库迁移", () => {
       },
     ];
     expect(() => applyMigrations(db, failing)).toThrow(/v999（故意失败）失败：boom/);
-    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     // 失败迁移不入库，再次尝试仍抛错、不污染已成功迁移
     expect(() => applyMigrations(db, failing)).toThrow(/v999/);
-    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(appliedVersions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     db.close();
   });
 });
